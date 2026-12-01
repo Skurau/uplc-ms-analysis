@@ -64,6 +64,19 @@ def inspect_summary(path, evidence_pages, issues):
         for sheet in book:
             if sheet.freeze_panes != "A2":
                 issues.append(f"04 {sheet.title}: expected only the first row frozen at A2.")
+            off_center = [
+                cell.coordinate
+                for row in sheet.iter_rows()
+                for cell in row
+                if cell.value is not None
+                and (cell.alignment.horizontal != "center" or cell.alignment.vertical != "center")
+            ]
+            if off_center:
+                examples = ", ".join(off_center[:5])
+                issues.append(
+                    f"04 {sheet.title}: {len(off_center)} nonempty cells must be "
+                    f"centered horizontally and vertically (e.g. {examples})."
+                )
         results = book["Results"]
         if len(results.tables) != 1 or results.auto_filter.ref:
             issues.append("04 Results: expected one Excel table and no overlapping sheet AutoFilter.")
@@ -152,6 +165,7 @@ def inspect(directory):
         "issues": issues,
         "manual_checks": [
             "Native Excel read-only open, object and historical formula preservation",
+            "Horizontal and vertical alignment of cells written to 01 for this analysis",
             "PDF readability, plot layout, and actual navigation targets",
             "Source identity, cross-file scientific values, scope, and reproducibility",
         ],
