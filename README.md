@@ -1,16 +1,24 @@
 # UPLC-MS 谱图解析
 
-一套面向已知目标产物的 Codex Skill，适用于 UPLC-MS / LC-MS 孔板和独立样品。它帮助你在分析前发现缺失资料，在复核时追踪峰归属与积分依据，并检查不同电脑的复跑记录和最终交付文件。
+一套面向已知目标产物的 UPLC-MS / LC-MS 分析与复核流程，适用于孔板和独立样品。仓库提供 Codex Skill、可单独阅读的工作规范和独立 Python 脚本。它帮助你在分析前发现缺失资料，在复核时追踪峰归属与积分依据，并检查不同电脑的复跑记录和最终交付文件。
 
 当前版本为 **v0.2.0**。仓库附带输入预检、复跑对照和 Excel/PDF 结构检查脚本。原始数据读取、峰积分和正式报表制作使用项目已有且经过验证的工具。厂商 RAW 需要相应的读取器和授权。只有谱图截图时，可以复核图上可见证据，正式面积、响应比和收率需有可追溯的数据支持。
 
-## 在 Codex 使用
+## 安装到 Codex、Claude Code、OpenCode 或 Cursor
 
-把整个仓库目录放到用户的 `~/.codex/skills/` 下，目录名使用 `uplc-ms-analysis`，并保留 `SKILL.md`、`references/`、`scripts/` 和依赖文件。在新的 Codex 对话中输入：
+本项目遵循 [Agent Skills 规范](https://agentskills.io/specification)。装有 Node.js 22.20+ 的用户可以在目标项目目录运行以下命令，为 Claude Code、OpenCode 和 Cursor 安装同一套 Skill。只用其中一个助手时，在 `--agent` 后保留对应名称。Codex 的名称为 `codex`。
 
-> 用 $uplc-ms-analysis 预检我提供的这批数据。请列出缺失资料、受影响的样品，以及现有资料能支持的分析和交付。
+```bash
+npx skills add Skurau/uplc-ms-analysis --skill uplc-ms-analysis --agent claude-code opencode cursor --copy --yes
+```
 
-[Skill 入口](SKILL.md)
+仓库当前为私有仓库。安装者需要 GitHub 仓库读取权限，并在本机配置可访问该仓库的 Git 凭证。默认安装到当前项目，添加 `-g` 可安装到用户级目录。[安装命令和支持的 Agent](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add)
+
+安装后，在助手中输入：
+
+> 用 uplc-ms-analysis 预检我提供的这批数据。请列出缺失资料、受影响的样品，以及现有资料能支持的分析和交付。
+
+Codex 可通过 `$uplc-ms-analysis` 调用，Claude Code 可用 `/uplc-ms-analysis`。手动安装时，把完整的 `uplc-ms-analysis` 目录放入对应助手的 Skill 目录，保留脚本、参考资料和依赖文件。[Skill 入口](SKILL.md)
 
 ## 准备资料
 
