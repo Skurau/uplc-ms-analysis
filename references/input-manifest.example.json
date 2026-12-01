@@ -1,0 +1,33 @@
+{
+  "layout": "plate",
+  "samples": [
+    {
+      "sample_id": "S01",
+      "injection_id": "I01",
+      "data_file": "data/S01.raw",
+      "reaction_id": "R01",
+      "plate_id": "Plate-01",
+      "well": "A1"
+    }
+  ],
+  "reactions": {
+    "R01": {
+      "product": {
+        "smiles": "CC(=O)Nc1ccccc1"
+      },
+      "substrates": [
+        {
+          "smiles": "Nc1ccccc1"
+        },
+        {
+          "formula": "C4H6O3"
+        }
+      ],
+      "internal_standard": {
+        "status": "used",
+        "name": "naphthalene",
+        "smiles": "c1ccc2ccccc2c1"
+      }
+    }
+  }
+}

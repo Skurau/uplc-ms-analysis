@@ -1,0 +1,3 @@
+interface:
+  display_name: "UPLC-MS 谱图解析"
+  short_description: "预检样品资料、复核峰归属与积分，统一 Excel 和谱图 PDF 交付"
