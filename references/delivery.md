@@ -1,5 +1,7 @@
 # Excel 和 PDF 交付规范
 
+下列四件套和固定列用于已知目标任务。特征追踪与结构假说先交付可回放 JSON 和可读报告，验收入口见文末。当用户指定 Excel/PDF 时，按任务将这些数据写入所需格式，并对照源 JSON 抽查。每针可对应多个特征，每个特征可对应多个候选。
+
 每个明确的项目/批次默认交付一套。新生成文件名、字段、图签、状态、批注和书签用英文，文件名用 ASCII。来源样品名、原表页签及真实历史文字按原样保留。用户另有约定时记录采用的语言和模板。文件以同一 `<Project>_0N_<Type>_<Release>` 命名。
 
 | 文件 | 格式和内容 |
@@ -29,3 +31,16 @@
 1. 用 `check_delivery.py` 检查四件文件、Excel 工作表及冻结、04 有内容单元格的对齐、04 核心字段和数字格式、证据物理页和 PDF 书签。
 2. 在桌面 Excel 只读核查副本，确认无修复提示、无结构对象和历史数据丢失，抽查公式、来源与相对链接，并核对 01 本次写入单元格的居中。渲染 PDF 检查排版、图例、标签、跳转和可读性。对照各文件的样品集合、完整精度结果来源、分母资格和缺值状态。
 3. 双机验收时区分 RAW 重新提取、固定科学决定重放、仅生成报告和统一分发。要求两台电脑同字节时，用批准且事先冻结的清单检查名称、大小和 SHA-256。严格发布资格采用两人、两机、A1/A2/A3/B1/B2 五次干净构建，四文件全部与同一基准一致。
+
+## 特征追踪和结构假说
+
+运行以下命令可生成新报告。将 `--write-report` 换为 `--report`，可逐字核对已有 Markdown 与本版 JSON 是否一致。
+
+```powershell
+python -X utf8 scripts/check_delivery.py --task feature_tracking tracking.json --write-report tracking.md
+python -X utf8 scripts/check_delivery.py --task structure_hypothesis review-v1.json --tracking tracking.json --write-report review-v1.md
+```
+
+收到鉴定反馈后，生成或验收条件趋势报告时加 `--review 同版评审.json`。脚本核对其引用的追踪版本，暂停报告需要重新归组的特征的比较，保留原始观测与响应供复核。
+
+追踪验收核对观测归组、“特征 × 进样”数据矩阵、比较两端的来源、响应和方向。评审验收用同版追踪数据重放最新决定并验证历史摘要链。采集证据、引用原文、标准品或 NMR 的判别性由分析者核对。[评审流程和示例](discovery-review.md)

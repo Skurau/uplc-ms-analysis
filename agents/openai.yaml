@@ -1,3 +1,3 @@
 interface:
   display_name: "UPLC-MS 谱图解析"
-  short_description: "预检样品资料、复核峰归属与积分，统一 Excel 和谱图 PDF 交付"
+  short_description: "解析已知目标，跨条件追踪副产物，结合谱图和文献提出未知峰结构假说"

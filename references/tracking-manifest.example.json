@@ -1,0 +1,33 @@
+{
+  "task": "feature_tracking",
+  "format": "trace_csv",
+  "layout": "individual",
+  "samples": [
+    {
+      "sample_id": "reaction-1",
+      "injection_id": "I01",
+      "data_file": "data/I01.csv",
+      "reaction_id": "R01",
+      "role": "reaction",
+      "method_id": "LC1",
+      "conditions": {"substrate_id": "S01", "base": "base-A"}
+    },
+    {
+      "sample_id": "reaction-2",
+      "injection_id": "I02",
+      "data_file": "data/I02.csv",
+      "reaction_id": "R01",
+      "role": "reaction",
+      "method_id": "LC1",
+      "conditions": {"substrate_id": "S01", "base": "base-B"}
+    },
+    {
+      "sample_id": "reagent-blank",
+      "injection_id": "BL01",
+      "data_file": "data/BL01.csv",
+      "role": "reagent_blank",
+      "method_id": "LC1"
+    }
+  ],
+  "reactions": {"R01": {"substrates": [{"structure_ref": "S01 in the reaction scheme"}]}}
+}

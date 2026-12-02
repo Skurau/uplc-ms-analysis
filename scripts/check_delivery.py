@@ -5,12 +5,10 @@ from datetime import date, datetime, time
 import json
 from pathlib import Path
 import re
+from math import isfinite
 from zipfile import BadZipFile
 
-from openpyxl import load_workbook
-from openpyxl.utils.exceptions import InvalidFileException
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from review_discovery import read_json, rows, tracking_records, verify_review, write_new
 
 
 FILE_NAMES = {
@@ -56,6 +54,8 @@ def find_deliverables(directory):
 
 
 def inspect_summary(path, evidence_pages, issues):
+    from openpyxl import load_workbook
+
     book = load_workbook(path, data_only=False)
     try:
         if book.sheetnames != ["Results", "Dictionary"]:
@@ -136,6 +136,9 @@ def inspect_summary(path, evidence_pages, issues):
 
 
 def inspect(directory):
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+
     files = find_deliverables(directory)
     issues = []
     template = load_workbook(files["01"], data_only=False)
@@ -172,13 +175,172 @@ def inspect(directory):
     }
 
 
+def tracking_report(data, withheld=()):
+    groups, observations = tracking_records(data)
+    matrix = {}
+    for cell in rows(data, "matrix"):
+        gid, injection = cell["group_id"], cell["injection_id"]
+        key = (gid, injection)
+        if gid not in groups or not injection or key in matrix:
+            raise ValueError(f"Invalid or duplicate matrix cell {key}.")
+        oid = cell.get("observation_id")
+        if oid is not None and (oid not in observations or observations[oid].get("group_id") != gid
+                                or observations[oid]["injection_id"] != injection):
+            raise ValueError(f"{key}: inconsistent matrix observation.")
+        value = cell["response"]
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value)):
+            raise ValueError(f"{key}: invalid response.")
+        if value is not None:
+            obs = observations.get(oid, {})
+            basis = cell.get("response_basis")
+            if (cell["status"] != "detected" or obs.get("status") != "detected"
+                    or obs.get("match_status") == "ambiguous"
+                    or obs.get("area_status") in {"unquantifiable", "unresolved_region_area"}
+                    or basis not in {"raw_area", "internal_standard_ratio"}):
+                raise ValueError(f"{key}: invalid observation or basis for quantitative response.")
+            if basis == "raw_area" and value != obs.get("area"):
+                raise ValueError(f"{key}: response disagrees with integrated area.")
+            if basis == "internal_standard_ratio":
+                standard = observations.get(cell.get("normalizer_observation_id"), {})
+                area = standard.get("area")
+                if (standard.get("injection_id") != injection or standard.get("status") != "detected"
+                        or standard.get("area_status") in {"unquantifiable", "unresolved_region_area"}
+                        or not area or area <= 0 or value != obs["area"] / area):
+                    raise ValueError(f"{key}: response disagrees with standard or integrated areas.")
+        matrix[key] = cell
+    for gid, group in groups.items():
+        for oid in group["observation_ids"]:
+            key = (gid, observations[oid]["injection_id"])
+            if key not in matrix or matrix[key].get("observation_id") != oid:
+                raise ValueError(f"{key}: missing matrix record.")
+    if set(matrix) != {(gid, inj) for gid in groups for inj in data["conditions"]}:
+        raise ValueError("Matrix must cover every group and injection in conditions.")
+    lines = ["# 副产物特征追踪", "", f"特征组 {len(groups)}，观测 {len(observations)}。",
+             "", "## 条件比较", "", "变化方向沿左侧进样到右侧进样。响应基准见各行。", ""]
+    if withheld:
+        lines += ["鉴定反馈要求重新归组，以下特征暂停条件比较：" + "、".join(withheld) + "。", ""]
+    shown = 0
+    for comparison in rows(data, "comparisons"):
+        gid = comparison["group_id"]
+        variable = comparison["variable"]
+        factors = []
+        for side in ("left", "right"):
+            key = (gid, comparison[f"{side}_injection_id"])
+            if key not in matrix or any(comparison[f"{side}_{field}"] != matrix[key][field]
+                                        for field in ("response", "observation_id")):
+                raise ValueError(f"{key}: comparison disagrees with matrix.")
+            oid = matrix[key]["observation_id"]
+            if observations.get(oid, {}).get("role") != "reaction" or comparison["response_basis"] != matrix[key]["response_basis"]:
+                raise ValueError(f"{key}: condition comparison requires reaction observations with the same response basis.")
+            conditions = data["conditions"][key[1]]
+            if variable not in conditions or comparison[f"{side}_value"] != conditions[variable]:
+                raise ValueError(f"{key}: reported variable or level disagrees with recorded conditions.")
+            factors.append(conditions)
+        if (factors[0].keys() != factors[1].keys() or
+                {k for k in factors[0] if factors[0][k] != factors[1][k]} != {variable}):
+            raise ValueError(f"{gid}: condition pair must differ in a single recorded variable.")
+        left, right = comparison["left_response"], comparison["right_response"]
+        if (left is None or right is None or left <= 0 or comparison["difference"] != right - left
+                or comparison["ratio"] != right / left or comparison["direction"] !=
+                ("increase" if right > left else "decrease" if right < left else "equal")):
+            raise ValueError(f"{gid}: inconsistent trend direction or magnitude.")
+        if gid in withheld:
+            continue
+        shown += 1
+        lines.append(f"- {gid} · {comparison['variable']} {comparison['left_value']} → {comparison['right_value']} · "
+                     f"{comparison['left_injection_id']} → "
+                     f"{comparison['right_injection_id']} · {comparison['left_response']} → "
+                     f"{comparison['right_response']} · {comparison['direction']} · {comparison['response_basis']} · "
+                     f"{comparison['comparison_status']} · {', '.join(comparison['limitations']) or '无已记录限制'}")
+    if not shown:
+        lines.append("无满足比较条件的记录。")
+    lines += ["", "## 特征与进样", ""]
+    for group in groups.values():
+        lines.append(f"- {group['group_id']} · {group['method_id']} / {group['channel_id']} · "
+                     f"RT {group['rt_min']} min · 观测 {', '.join(group['observation_ids'])}")
+    if not groups:
+        lines.append("无已归组特征。")
+    lines += ["", "## 响应与状态", ""]
+    for (gid, inj), cell in matrix.items():
+        response = cell["response"] if cell["response"] is not None else "—"
+        lines.append(f"- {gid} · {inj} · {cell['status']} · {response} · {cell['response_basis'] or '—'}")
+    return "\n".join(lines) + "\n"
+
+
+def structure_report(review, tracking):
+    current = verify_review(review, tracking)
+    tracking_report(tracking, current["withhold_comparison_groups"])
+    features = {f["group_id"]: f for f in current["assessment"]["features"]}
+    actions = {"prioritize_isolation": "优先分离", "collect_evidence": "先补证据", "defer": "暂缓",
+               "regroup_then_reassess": "重新归组后复评", "identified_in_selected_sample": "所选样品已有鉴定"}
+    lines = ["# 未知峰结构假说与分离顺序", "", f"第 {current['revision']} 版。{current['assessment']['reason']}", ""]
+    for item in current["queue"]:
+        gid = item["group_id"]
+        feature = features[gid]
+        lines += [f"## {gid} · {actions[item['action']]}", "",
+                  f"选样 {item['selected_injection_id'] or '待选'}（观测 {item['selected_observation_id'] or '待选'}）。{feature['sample_reason']}",
+                  "", f"预期新颖性 {item['expected_novelty']}。{feature.get('novelty_reason', '尚未评估。')}",
+                  "", f"反应来源 {feature['reaction_source']}。谱图来源 {feature['spectrum_source']}。",
+                  "", f"文献核查 {feature['literature_review']}", "", f"下一步 {feature['next_action']}", ""]
+        candidate_info = {candidate["candidate_id"]: candidate for candidate in feature["candidates"]}
+        for result in item["candidates"]:
+            candidate = candidate_info[result["candidate_id"]]
+            lines += [f"- {candidate['candidate_id']} · {result['status_in_selected_sample']} · "
+                      f"{candidate['structure_or_class']} · {candidate['reaction_basis']}",
+                      f"  区分实验 {candidate['next_test']}"]
+            for ev in candidate["evidence"]:
+                lines.append(f"  - {ev['direction']} · {ev['kind']} · {ev['finding']}（{ev['source']}）")
+            for ev in result["feedback_by_observation"]:
+                lines.append(f"  - 鉴定反馈 {ev['observation_id']} · {ev['outcome']} · {ev['finding']}（{ev['source']}）")
+        if not feature["candidates"]:
+            lines.append("当前证据只支持保存特征，尚无可检验的结构候选。")
+        lines.append("")
+    if current["withhold_comparison_groups"]:
+        lines += ["## 等待重新计算的条件比较", "", "、".join(current["withhold_comparison_groups"]), ""]
+    if current["unreviewed_groups"]:
+        lines += ["## 本轮未选特征", "", "、".join(current["unreviewed_groups"]), ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--task", choices=("known_target", "feature_tracking", "structure_hypothesis"),
+                        default="known_target")
+    parser.add_argument("--tracking", type=Path, help="Tracking JSON used for a structure review")
+    parser.add_argument("--review", type=Path, help="Apply identification feedback to a tracking report")
+    parser.add_argument("--write-report", type=Path, help="Create a new discovery Markdown report")
+    parser.add_argument("--report", type=Path, help="Verify a previously generated discovery report")
     args = parser.parse_args()
     try:
-        report = inspect(args.directory)
-    except (OSError, ValueError, BadZipFile, InvalidFileException, PdfReadError) as exc:
+        if args.task == "known_target":
+            if args.tracking or args.review or args.write_report or args.report:
+                parser.error("Discovery report options require a discovery task.")
+            from openpyxl.utils.exceptions import InvalidFileException
+            from pypdf.errors import PdfReadError
+            try:
+                report = inspect(args.directory)
+            except (BadZipFile, InvalidFileException, PdfReadError) as exc:
+                parser.exit(2, f"{exc}\n")
+        else:
+            data = read_json(args.directory)
+            if args.task == "structure_hypothesis":
+                if not args.tracking:
+                    parser.error("--tracking is required to replay a structure review.")
+                if args.review:
+                    parser.error("--review applies to feature-tracking reports.")
+                content = structure_report(data, read_json(args.tracking))
+            else:
+                if args.tracking:
+                    parser.error("--tracking is used only for a structure review.")
+                withheld = verify_review(read_json(args.review), data)["withhold_comparison_groups"] if args.review else []
+                content = tracking_report(data, withheld)
+            if args.report and args.report.read_text(encoding="utf-8-sig") != content:
+                raise ValueError("Markdown report differs from verified data.")
+            if args.write_report:
+                write_new(args.write_report, content)
+            report = {"task": args.task, "checked_file": str(args.directory), "issues": []}
+    except (ImportError, OSError, ValueError, KeyError, TypeError) as exc:
         parser.exit(2, f"{exc}\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return int(bool(report["issues"]))
