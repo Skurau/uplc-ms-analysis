@@ -65,6 +65,13 @@ class ReviewTests(unittest.TestCase):
                 result = run("check_delivery.py", *cmd, "--write-report", report)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(run("check_delivery.py", *cmd, "--report", report).returncode, 0)
+                chinese = task + "_zh.md"
+                result = run("check_delivery.py", *cmd, "--language", "zh", "--write-report", chinese)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual((cwd / report).read_bytes(), (cwd / chinese).read_bytes())
+                self.assertEqual(run("check_delivery.py", *cmd, "--language", "zh", "--report", chinese).returncode, 0)
+                self.assertEqual(run("check_delivery.py", *cmd, "--report", chinese).returncode, 0)
+                self.assertNotEqual(run("check_delivery.py", *cmd, "--language", "en", "--report", chinese).returncode, 0)
                 (cwd / report).write_text("edited", encoding="utf-8")
                 self.assertNotEqual(run("check_delivery.py", *cmd, "--report", report).returncode, 0)
             self.assertNotEqual(run("review_discovery.py", "tracking.json", "assessment.json", "-o", "review.json").returncode, 0)
@@ -127,9 +134,9 @@ class ReviewTests(unittest.TestCase):
         pending = build_review(self.tracking, revised, initial)
         self.assertEqual(pending["revisions"][0], initial["revisions"][0])
         self.assertEqual(verify_review(pending, self.tracking)["withhold_comparison_groups"], ["G1", "G2"])
-        self.assertIn("重新归组", structure_report(pending, self.tracking))
+        self.assertIn("Regroup and reassess", structure_report(pending, self.tracking))
         blocked_trends = tracking_report(self.tracking, pending["revisions"][-1]["withhold_comparison_groups"])
-        self.assertIn("暂停条件比较", blocked_trends)
+        self.assertIn("Comparisons on hold", blocked_trends)
         self.assertNotIn("increase", blocked_trends)
         corrected = copy.deepcopy(self.tracking)
         corrected["groups"][0]["observation_ids"] = ["o1"]
@@ -160,6 +167,45 @@ class ReviewTests(unittest.TestCase):
         self.tracking["comparisons"][0]["direction"] = "decrease"
         with self.assertRaises(ValueError):
             tracking_report(self.tracking)
+
+    def test_tracking_language_and_unmodified_source_values(self):
+        comp = self.tracking["comparisons"][0]
+        comp["limitations"] = ["signal_observed_in_blank", "备注_原始"]
+        self.tracking["conditions"]["I1"]["base"] = comp["left_value"] = "试剂_A"
+        english = tracking_report(self.tracking)
+        chinese = tracking_report(self.tracking, language="zh")
+        legacy = tracking_report(self.tracking, language="legacy-zh")
+        self.assertEqual(english, tracking_report(self.tracking, language="en"))
+        for term in ("# Byproduct feature tracking", "increase", "raw peak area",
+                     "provisional", "signal observed in blank", "detected"):
+            self.assertIn(term, english)
+        for term in ("# 副产物特征追踪", "升高", "原始峰面积", "暂定", "空白中观察到信号", "检出"):
+            self.assertIn(term, chinese)
+        for report in (english, chinese, legacy):
+            self.assertIn("试剂_A", report)
+            self.assertIn("备注_原始", report)
+        self.assertIn("increase · raw_area · provisional · signal_observed_in_blank, 备注_原始", legacy)
+        with self.assertRaisesRegex(ValueError, "language"):
+            tracking_report(self.tracking, language="de")
+
+    def test_structure_report_display_language_preserves_scientific_text(self):
+        self.feature["literature_review"] = "实验室核查 // Manual reference 7"
+        self.assessment["feedback"] = [feedback_event()]
+        review = build_review(self.tracking, self.assessment)
+        english = structure_report(review, self.tracking)
+        chinese = structure_report(review, self.tracking, language="zh")
+        legacy = structure_report(review, self.tracking, language="legacy-zh")
+        for term in ("# Structural hypotheses and isolation priorities", "Identified in the selected sample",
+                     "Expected novelty: unassessed", "ambiguous · MS1", "Identification feedback o2 · identified"):
+            self.assertIn(term, english)
+        for term in ("所选样品已有鉴定", "预期新颖性 未评估", "有歧义 · 一级质谱", "鉴定反馈 o2 · 已鉴定"):
+            self.assertIn(term, chinese)
+        for report in (english, chinese, legacy):
+            self.assertIn(self.feature["literature_review"], report)
+            self.assertIn(self.feature["candidates"][0]["structure_or_class"], report)
+            self.assertIn(feedback_event()["finding"], report)
+        self.assertIn("鉴定反馈 o2 · identified", legacy)
+        self.assertIn("ambiguous · ms1", legacy)
         self.tracking["comparisons"] = []
         self.tracking["matrix"].pop()
         with self.assertRaises(ValueError):
