@@ -132,6 +132,20 @@ class CompactDeliveryTests(unittest.TestCase):
         result = inspect(self.directory)
         self.assertEqual((result["profile"], result["result_records"]), ("compact", 2))
 
+    def test_vertical_pane_divider(self):
+        self.workbook()
+        book = load_workbook(self.book)
+        book["Conditions"].freeze_panes = "A6"
+        sheet = book.create_sheet("Details")
+        sheet.freeze_panes = "C6"
+        for state in ("frozen", "split"):
+            with self.subTest(state=state):
+                sheet.sheet_view.pane.state = state
+                book.save(self.book)
+                self.assertEqual(inspect_compact(self.directory)["issues"],
+                                 ["Details: remove the vertical pane divider; freeze rows only."])
+        book.close()
+
     def test_reject_shared_pages_extra_pages_and_wrong_manifest_order(self):
         self.assertIn("shared by 2 records", self.findings(page=1))
         self.report(extra_page=True)

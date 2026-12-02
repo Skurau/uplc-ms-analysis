@@ -179,6 +179,9 @@ def inspect_compact(directory, manifest=None, *, compare_conditions=False, langu
     group_count = single_count = None
     book = load_workbook(book_path)
     try:
+        for sheet in book.worksheets:
+            if any(view.pane and view.pane.xSplit for view in sheet.views.sheetView):
+                issues.append(f"{sheet.title}: remove the vertical pane divider; freeze rows only.")
         workbook_language = language or ("en" if "Results" in book.sheetnames else "zh")
         conditions = label("Conditions", workbook_language)
         results = label("Results", workbook_language)
