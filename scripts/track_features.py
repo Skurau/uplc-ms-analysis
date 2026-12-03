@@ -217,18 +217,41 @@ def response(obs, sample, observations):
     return obs["area"] / ref["area"], "internal_standard_ratio", ref_id
 
 
+def failure_status(failures, coverage, left, right, segment=None):
+    for failure in failures:
+        start, end = failure.get("rt_min"), failure.get("rt_max")
+        if number(start) and number(end):
+            if start <= right and left <= end:
+                return failure["status"]
+            continue
+        failed_segment = failure.get("trace_segment")
+        if failed_segment is not None:
+            if segment is not None and segment != failed_segment:
+                continue
+            if segment is None and any(
+                c.get("status") == "acquired" and c.get("trace_segment") != failed_segment
+                and number(c.get("rt_min")) and number(c.get("rt_max"))
+                and c["rt_min"] <= left <= right <= c["rt_max"] for c in coverage
+            ):
+                continue
+        return failure["status"]
+    return None
+
+
 def missing_status(group, sample, coverage, channel_failures):
     if group["method_id"] != sample.get("method_id"):
         return "different_method"
-    failed = channel_failures.get((sample["injection_id"], group["channel_id"]))
-    if failed:
-        return failed["status"]
-    records = coverage.get((sample["injection_id"], group["channel_id"]), [])
+    channel = (sample["injection_id"], group["channel_id"])
+    records = coverage.get(channel, [])
     expected = group["aligned_rt_min"] + sample.get("rt_alignment", {}).get("offset_min", 0)
+    failed = failure_status(channel_failures.get(channel, []), records, expected, expected)
+    if failed:
+        return failed
     if any(c.get("status") == "acquired" and number(c.get("rt_min")) and number(c.get("rt_max"))
            and c["rt_min"] <= expected <= c["rt_max"] for c in records):
         return "no_matched_peak"
-    if any(c.get("status") == "acquired" for c in records):
+    if any(c.get("status") == "acquired" or number(c.get("rt_min")) and number(c.get("rt_max"))
+           for c in records) or channel in channel_failures:
         return "outside_reported_coverage"
     return records[0]["status"] if records else "coverage_unknown"
 
@@ -313,8 +336,10 @@ def track(batch, peaks, overrides=None, rt_tolerance=0.03, mz_tolerance=0.3, uv_
             raise ValueError("rt_alignment requires a measured offset_min and source")
     observations = index_by([dict(r) for r in peaks["observations"]], "observation_id")
     failures = index_by(peaks.get("failures", []), "injection_id")
-    channel_failures = {(f["injection_id"], f["channel_id"]): f for f in peaks.get("channel_failures", [])
-                        if f.get("channel_id")}
+    channel_failures = defaultdict(list)
+    for failure in peaks.get("channel_failures", []):
+        if failure.get("channel_id"):
+            channel_failures[failure["injection_id"], failure["channel_id"]].append(failure)
     if failures.keys() - samples.keys():
         raise ValueError("failed injection missing from batch")
     coverage = defaultdict(list)
@@ -324,11 +349,19 @@ def track(batch, peaks, overrides=None, rt_tolerance=0.03, mz_tolerance=0.3, uv_
         if not sample.get("method_id") or rec["method_id"] != sample["method_id"]:
             raise ValueError(f"unknown or inconsistent method for {injection}")
         if "observation_id" not in rec:
-            coverage[injection, rec["channel_id"]].append(rec)
+            channel = (injection, rec["channel_id"])
+            coverage[channel].append(rec)
+            if rec.get("status") in {"channel_processing_failed", "channel_not_sampled", "insufficient_points"}:
+                if rec not in channel_failures[channel]:
+                    channel_failures[channel].append(rec)
             continue
         if rec["detector"] not in ("UV", "MS") or not number(rec["rt_min"]) or not rec["channel_id"]:
             raise ValueError(f"invalid peak coordinates for {rec['observation_id']}")
-        if injection in failures or (injection, rec["channel_id"]) in channel_failures:
+        channel = (injection, rec["channel_id"])
+        left = rec["left_rt_min"] if number(rec.get("left_rt_min")) else rec["rt_min"]
+        right = rec["right_rt_min"] if number(rec.get("right_rt_min")) else rec["rt_min"]
+        if injection in failures or failure_status(channel_failures.get(channel, []), coverage.get(channel, []),
+                                                  left, right, rec.get("trace_segment")):
             raise ValueError(f"peak overlaps a failed acquisition: {rec['observation_id']}")
         rec.update(sample_id=sample["sample_id"], role=sample.get("role", "reaction"),
                    reaction_id=sample.get("reaction_id"),

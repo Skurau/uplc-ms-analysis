@@ -82,10 +82,10 @@ def inspect(manifest, base):
         plate_id = text(sample.get("plate_id"))
         well = text(sample.get("well")).upper()
         reaction = text(sample.get("reaction_id"))
-        role = sample.get("role", "reaction") if discovery else "reaction"
+        role = sample.get("role", "reaction")
         scope = " / ".join(filter(None, (sample_id, injection, plate_id, well))) or f"sample #{index}"
         before = len(missing)
-        if discovery and role not in ("reaction", "blank", "reagent_blank", "substrate_blank", "standard", "qc"):
+        if role not in ("reaction", "blank", "reagent_blank", "substrate_blank", "standard", "qc"):
             issue(missing, scope, "role", "核对该进样是反应样品、空白、标准品还是质控。")
         if not sample_id or not injection:
             issue(missing, scope, "sample_mapping", "补充样品 ID 和可唯一关联的进样 ID；无法确认样品身份。")
@@ -148,6 +148,8 @@ def inspect(manifest, base):
                         identified(compound) for compound in substrates
                     ):
                         issue(limits, scope, "substrates", "可追踪未知峰；补反应物后再提出反应来源的结构假说。")
+            continue
+        if role in ("blank", "reagent_blank", "substrate_blank", "standard", "qc"):
             continue
         if not reaction:
             issue(missing, scope, "reaction_mapping", "说明该样品对应的反应及目标。")

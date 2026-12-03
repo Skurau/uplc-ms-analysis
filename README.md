@@ -37,6 +37,8 @@ Claude Code 可用 `/uplc-ms-analysis` 调用。Excel、PDF 和 Markdown 报告�
 
 ## 命令行
 
+从原始数据独立开始时，用 `first_analysis.py` 接收原始提示词和目录，随后可用 `compare_runs.py --scientific` 逐字段对照两个结果。这一入口也可读取现有批次清单。[首次分析、输入布局和异机核对](references/first-analysis.md)
+
 以下示例从技能目录运行，使用 Python 3.11+。将示例文件名替换为分析工作目录中的路径。预检读取批次清单，清单内的数据路径相对于清单所在目录。
 
 ```bash

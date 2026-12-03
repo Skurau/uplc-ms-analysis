@@ -131,6 +131,38 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(result["matrix"][1]["status"], "channel_processing_failed")
         self.assertEqual(result["channel_failures"], [failure])
 
+    def test_failed_segments_only_affect_their_time_ranges(self):
+        batch = {"samples": [sample("a"), sample("b")]}
+        channel = {"injection_id": "b", "method_id": "M", "channel_id": "F1:MS:161:+"}
+        success = {**channel, "trace_segment": 11, "rt_min": .8, "rt_max": 1.2, "status": "acquired"}
+        early = {**channel, "trace_segment": 1, "rt_min": .4, "rt_max": .7, "status": "channel_not_sampled"}
+        late = {**channel, "trace_segment": 25, "rt_min": 1.4, "rt_max": 1.5, "status": "insufficient_points"}
+        peaks = {"observations": [ms("a", rt=.6), ms("a", "late", rt=1.45), ms("a", "covered", rt=1.15),
+                                  ms("a", "outside", rt=2.0), ms("b", rt=1.05, trace_segment=11)],
+                 "coverage": [success, early, late], "channel_failures": [early, late]}
+        result = track(batch, peaks)
+        statuses = {r["status"] for r in result["matrix"] if r["injection_id"] == "b"}
+        self.assertEqual(statuses, {"detected", "channel_not_sampled", "insufficient_points",
+                                    "no_matched_peak", "outside_reported_coverage"})
+        without_failure_list = {**peaks, "channel_failures": []}
+        self.assertEqual(track(batch, without_failure_list)["matrix"], result["matrix"])
+        peaks["observations"][-1].update(left_rt_min=.65, right_rt_min=1.1)
+        with self.assertRaisesRegex(ValueError, "overlaps a failed acquisition"):
+            track(batch, peaks)
+
+    def test_segment_without_bounds_and_whole_channel_failure(self):
+        batch = {"samples": [sample("a"), sample("b")]}
+        channel = {"injection_id": "b", "method_id": "M", "channel_id": "F1:MS:161:+"}
+        failure = {**channel, "trace_segment": 2, "status": "channel_processing_failed"}
+        peaks = {"observations": [ms("a", rt=.7), ms("b", trace_segment=3)],
+                 "coverage": [{**channel, "trace_segment": 3, "rt_min": .6, "rt_max": 1.1, "status": "acquired"}],
+                 "channel_failures": [failure]}
+        result = track(batch, peaks)
+        self.assertIn("no_matched_peak", [r["status"] for r in result["matrix"]])
+        failure.pop("trace_segment")
+        with self.assertRaisesRegex(ValueError, "overlaps a failed acquisition"):
+            track(batch, peaks)
+
     def test_measured_shift_and_internal_standard(self):
         samples = [sample("a", comparison_set="equal"), sample("b", base="B", comparison_set="equal",
                    rt_alignment={"source": "anchor", "offset_min": 0.09})]
