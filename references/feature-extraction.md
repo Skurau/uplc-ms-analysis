@@ -1,16 +1,23 @@
-# 从数值扫描提取未知峰
+# 从数值色谱提取未知峰
 
-在技能根目录运行 `python -B -m unittest discover -s tests` 可执行包括数值提峰在内的回归测试。
+在含 NumPy 和 SciPy 的环境中从技能目录运行。清单内路径相对于清单目录，输出须为新文件。沿用实验记录的进样和方法编号，预检、提取与追踪可共用一份清单。[批次清单示例](tracking-manifest.example.json)
 
-用已验证的 NumPy/SciPy 环境运行 `python scripts/extract_features.py batch.json --out observations.json`。相对路径按清单所在目录解析，输出路径须为新文件。清单可与预检、追踪共用。进样 ID 与方法 ID 应对应原实验映射。单针读取失败会写入 `failures`，其他针继续处理；有失败时程序退出码为 2。
+```powershell
+python -X utf8 scripts/extract_features.py batch.json --out observations.json
+```
 
-## 只有数值色谱曲线
+## 色谱曲线 CSV
 
-每个进样对应独立数值导出。不同进样编号共用同一来源路径，或数值文件内容逐字节相同时，受影响的进样均标记为 `duplicate_export`，列出有冲突的编号。DAC 同时提供 BIN 时核对二进制扫描内容；CSV 和单独 DAC JSON 按数值导出本身核对。
+每针提供一份 CSV，每行一个实测点。单波长 UV 或单离子提取色谱（XIC）均可独立处理，搜索范围限于所给通道和时段。
 
-CSV 可用 `intensity_unit` 列填写仪器或导出记录中的强度单位。同一通道的单位须一致。DAC 在相应函数设置中选填 `intensity_unit`。观测和通道覆盖保留该值，来源未注明时留空。
+| 字段 | 内容 |
+| --- | --- |
+| `channel_id,detector,rt_min,intensity` | 通道编号、检测器（`UV` 或 `MS`）、保留时间（min）、原始强度。同一通道按时间严格递增，保留完整曲线。 |
+| `wavelength_nm` 或 `mz,polarity` | UV 填波长（nm），MS 填 m/z 和极性（`+`、`-`、`unknown`）。 |
+| `scan`（可选） | 原始扫描号。省略时以从 1 开始的点号记录峰位（`apex_point_index`）。 |
+| `timebase`、`intensity_unit`（可选） | 据采集记录填写时钟标识及强度单位，同一通道须一致。缺省时各通道使用自己的时钟标识，单位留空。 |
 
-最小提取清单如下。每针可以覆盖顶层 `format`，也可用 `path` 指向数值导出；同时有 `path` 和 `data_file` 时优先读 `path`。
+最小提取清单如下。每针可单独指定 `format`。若另填 `path`，提取时优先于 `data_file`。
 
 ```json
 {
@@ -21,13 +28,11 @@ CSV 可用 `intensity_unit` 列填写仪器或导出记录中的强度单位。�
 }
 ```
 
-每个 CSV 对应一次进样；长表每行一个实测数据点，含 `channel_id,detector,rt_min,intensity`。UV 行另含 `wavelength_nm`，MS 行另含 `mz,polarity`，极性可为 `+`、`-` 或 `unknown`。选填的 `scan` 是原仪器扫描号；没有时记录从 1 开始的 `apex_point_index`。选填的 `timebase` 标识共享采集时钟的函数，应据导出信息赋值，缺省为各自通道。同一通道时间须严格递增，记录完整色谱曲线，保留原强度单位。单波长 UV、单个 XIC 均可独立处理；搜索范围限于提供的通道和时段。
+## DAC 数值导出
 
-## 有 DAC 扫描导出
+此处的 DAC 格式指同一针的数值 JSON（含 `functions`、`curves`）及可选扫描二进制（`profile`）。二进制每条记录按小端排列，依次为 int32 函数号、int32 扫描号、float32 RT（min）、int32 点数、float32 轴数组、float32 信号数组。厂商 RAW 须先用已验证的读取器导出。已有逐峰表可按[追踪指南](feature-tracking.md)整理后直接归组。
 
-这里的 DAC 格式特指带 `functions`、`curves` 的数值 JSON，以及可选的配套全扫描二进制。每条二进制记录按小端排列：int32 函数号、int32 原始扫描号、float32 RT（min）、int32 点数、float32 轴数组、float32 信号数组。JSON 和 BIN 须来自同一次进样。厂商原始目录需先通过对应的已验证读取器导出；已有峰表只有峰级信息时直接走追踪或假说流程。
-
-下面展示如何指定搜索范围与实测延迟。窗口、范围和极性按实际采集方法设定。要求 `F3:UV:280` 和 `F1:MS:161:+` 各自在指定参考区间中恰有一个可用峰。
+下例从全扫描提取指定通道，并用参考进样校正 UV–MS 延迟。函数、极性、搜索范围和 RT 窗须按实际方法填写。不同方法可在各针单独指定 `functions`，强度单位可在函数内填 `intensity_unit`。
 
 ```json
 {
@@ -47,14 +52,21 @@ CSV 可用 `intensity_unit` 列填写仪器或导出记录中的强度单位。�
 }
 ```
 
-按实际函数类型、极性和方法选择 `functions`。多种采集方法可在各针内分别指定。全 PDA 在最靠近所选波长的实测轴点提峰并保留实际波长及扣基线的峰顶光谱。MS 全扫描目前支持低分辨轮廓数据，`discover_nominal: [lo, hi]` 表示遍历含端点的整数质量区间，每个 m/z 通道逐扫描累计半开区间 [m−0.5, m+0.5) 的强度。适当收窄区间以控制运行时间，并在报告中写明覆盖范围。只写 `masses` 时按所列质量提取。完整 MS 二进制默认用旁边的 `.bin.csv` 核对连续模式；没有 sidecar 时，须经采集记录确认并在该函数写 `"representation": "profile"`。质心谱、高分辨精确质量、MS/MS 需要相应处理器，或先导出适用 XIC。只有 DAC JSON 时省略 `profile`，指定已列的 `masses` 或 `wavelengths_nm`。
+- **只有 JSON** 时省略 `profile`，用 `masses` 或 `wavelengths_nm` 指定已导出的曲线。程序按 m/z 或波长的完整数值匹配。
+- **全波长 PDA** 取距目标波长最近的实测轴点，保留实际波长及扣基线的峰顶光谱。多个请求落在同一轴点时提取一次，记录通道别名。
+- **低分辨 MS 轮廓数据** 可用 `masses` 提取指定整数 m/z，或用 `discover_nominal: [lo, hi]` 遍历含两端的整数区间。每一扫描累计 [m−0.5, m+0.5) 的强度。按实测范围设置区间并在报告中注明，范围越宽，运行时间越长。
+- 用二进制旁的 `.bin.csv` 核对连续采集模式。无该文件时，核对采集记录后在函数内设 `"representation": "profile"`。质心谱、高分辨精确质量及 MS/MS 需相应处理器。如只分析色谱曲线，可导出适用的 XIC。
 
-## 找峰和解释结果
+## 找峰、积分与通道覆盖
 
-DAC 已导出曲线按完整数值匹配 m/z 或波长。全 PDA 的多个请求若落在同一实测轴点，只提取一次，同时记录其余请求的通道别名。全扫描 MS 对每个质量桶逐扫描核对轴点：无轴点的扫描段记为 `channel_not_sampled`，仅在有采样的连续区间内找峰、积分。少于三点的区间记为 `insufficient_points`。CSV 或 DAC 有可用通道时，其余受损或缺少的通道记录在 `channel_failures` 和 `coverage`；发生局部失败时也保留结果并以状态码 2 结束。检查这些状态和时间范围后再比较样品。
+UV 和 MS 分别找局部峰。突出度阈值取绝对下限、曲线强度范围乘比例、一阶差分 MAD 估算的噪声乘系数三者中的最大值。默认值为 `min_prominence=0`、`relative_prominence=0.01`、`noise_multiplier=6`、`min_width_scans=1`（点）、`max_half_width_min=0.10`（min）。可在 `detection.UV` 或 `detection.MS` 调整。用参照、空白和低响应样核查阈值，同通道的大峰会抬高相对阈值。
 
-UV 和 MS 分别找局部峰。每通道要求突出度达到绝对下限、全迹强度范围的比例下限、基于一阶差分 MAD 的噪声下限三者中的最大值。最小峰宽按扫描点数。默认 `min_prominence=0`、`relative_prominence=0.01`、`noise_multiplier=6`、`min_width_scans=1`、`max_half_width_min=0.10`。按方法在 `detection.UV` 或 `detection.MS` 中覆盖并用参考样、空白和低响应样核查；相对阈值受同通道大峰影响。单针多波长、相邻质量和不同加合物会产生多个观测。
+程序以局部谷底为边界，扣除直线基线，按实测 RT 梯形积分。结果保留扫描号或点号、边界、基线端点、阈值、面积和质量状态。边界无效或净面积非正时留空。邻峰分离不足时，`unresolved_region_area` 标记需复核的区域面积。完全共洗脱仍可能只见单峰。面积单位为原信号单位乘 min。跨样比较另核对进样量、内标和制备可比性。
 
-局部谷底作边界，峰内扣直线基线后按真实 RT 梯形积分。保留扫描号或点号、边界、基线端点、实测阈值、面积及质量状态。无法可靠取边界或净面积非正时面积留空。相邻峰间谷底较高时，`area_status=unresolved_region_area` 提示复核；完全共洗脱仍可能表现为单峰。面积单位为原信号单位乘 min，跨样需要另核对进样量、内标及有效性。
+| 输出 | 解读 |
+| --- | --- |
+| `observations`、`coverage` | 分别记录逐通道峰及各针实际处理的通道、RT 区间。全扫描 MS 仅在有采样的连续区间积分。质量区间无轴点记为 `channel_not_sampled`，分段后不足三点记为 `insufficient_points`。 |
+| `failures`、`channel_failures` | 整针和局部通道失败分别记录。局部失败同时进入 `coverage`。不同进样共用来源路径或数值导出逐字节相同时，都标为 `duplicate_export` 并列出冲突编号。配有 BIN 时比较 BIN 内容，否则比较 CSV 或 JSON。含上述失败的提取保留可用结果并以退出码 2 结束。 |
+| `calibrations`、`associations` | 两个参考通道各自的 RT 窗内都须恰有一峰。以参考峰的 MS RT 减 UV RT 得延迟，限同方法、对应时钟和 MS 极性应用。校正后在容差内的唯一对应记为 `time_compatible`，多个对应记为 `ambiguous`。 |
 
-`observations` 是逐通道峰，`coverage` 是实际处理的每针对应通道和 RT 范围。只有测得单一参考配对时才建立同方法、同采集时钟、同 MS 极性的跨检测器关联。计算 MS RT − UV RT，再比较各样品剩余 RT 差；`time_compatible` 表示在容差内，`ambiguous` 保留同窗多个候选，共洗脱的 UV 面积始终留在原 UV 观测上。稀疏扫描、离子加合物或共有背景都可能导致时间相容。输入哈希、实际软件版本和检测参数随结果保留。
+多波长、相邻质量或不同加合物可分别产生观测。稀疏扫描、加合物或共有背景也可能给出相容时间。保留原 UV 面积，不以相关离子的强度拆分。复核输入哈希、依赖版本、检测参数、覆盖和失败记录后再比较样品。

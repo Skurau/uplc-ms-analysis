@@ -1,52 +1,65 @@
-# 未知组分的跨样品追踪和条件比较
+# 未知峰的跨样品追踪与条件比较
 
-从原始谱图或数值导出生成 [逐峰观测](feature-extraction.md)。先选代表样品，在实测漂移、近邻峰、空白与采集分辨率上复核匹配参数。在每次运行中固定方法、样品集合、参数和输入。以下 CLI 只依赖 Python 标准库，输出路径须是新文件。
+从[逐峰观测](feature-extraction.md)出发，按方法、检测器和通道归组。用代表样品、近邻峰和空白核对保留时间（RT）漂移及质量误差，再固定输入、方法、样品集合和阈值。命令仅需 Python 标准库，输出须为新文件。
 
 ```powershell
 python -X utf8 scripts/track_features.py batch.json observations.json tracking.json --rt-tolerance 0.03 --mz-tolerance 0.3 --uv-similarity 0.98
 ```
 
-阈值依次为分钟、Da、UV 谱形余弦相似度。示例值仅作起点，高分辨数据应按实测质量误差选参数。若有各针的共同参照，可在对应样品添加 `"rt_alignment":{"offset_min":0.012,"source":"标准品峰及扫描索引"}`。offset 为该针锚点 RT 减去参考锚点 RT。程序保留原 RT，用减去偏移的时间进行跨针比较。各检测器之间的时间差需另在提取时校正。
+示例阈值依次为 RT 容差（min）、m/z 容差（Da）和 UV 谱形余弦相似度。高分辨数据按实测质量误差设置。有共同参照时，可在各针加入 `"rt_alignment":{"offset_min":0.012,"source":"标准品峰及扫描索引"}`。偏移量等于该针锚点 RT 减参考锚点 RT。程序保留原始 RT，用扣除偏移的 RT 比较。UV–MS 检测器间延迟在提取阶段单独校正。
 
-## 样品与条件
+## 样品与条件清单
 
-清单中的 `samples` 按唯一 `injection_id` 关联观测。为每针填写 `sample_id` 和实际色谱/采集方法 `method_id`。反应样品使用 `role: reaction`（缺省），其余角色如 `blank`、`reagent_blank`、`substrate_blank`、`standard`、`qc` 用作参照。组内出现空白信号会记录 `observed_in_blank`。缺失空白时，对反应来源的判断需补对照。
+- 用唯一的 `injection_id` 关联观测，填写 `sample_id`、实测方法 `method_id`。反应样品的 `role` 默认为 `reaction`，参照可用 `blank`、`reagent_blank`、`substrate_blank`、`standard` 或 `qc`。组内有空白信号时记录 `observed_in_blank`。缺空白时，反应来源待核实。
+- 在 `conditions` 记录所有比较因素，统一名称、单位和底物编号，如 `{"substrate_id":"S01","base":"DIPEA","temperature_C":25,"time_h":2}`。反应默认值可填在 `reactions[reaction_id].conditions`，样品值优先。也可用 `substrates` 登记底物集合。程序同时核对反应或样品顶层的 `reagents`、`additives`、`catalysts` 和 `solvent`。
+- 条件未知时留空。配对要求两份不同反应样品的已登记因素都齐全，仅一项取值不同，并有明确的底物对应或共同的反应编号。未登记的变量须在解释差异前核实。
+- 核实取样、前处理、进样、稀释及仪器响应可比后，在各针填同一 `comparison_set` 并保存依据。可另填数值型 `injection_volume_ul` 和 `dilution_factor`。两针的上述三项中任一不一致即跳过比较。均未填 `comparison_set` 时，比较标为暂定（`provisional`）。
 
-将需要比较的完整因素置于样品 `conditions`，也可以登记在 `reactions[reaction_id].conditions` 作为默认值。采用一致的变量名、单位和类别编码，例如 `{"substrate_id":"substrate_1","base":"DIPEA","temperature_C":25,"time_h":2}`。所有底物采用一致编号；还可用反应条目中已登记的 `substrates` 描述识别底物集合。条件未知留空，程序只输出各个已记录因素齐全且恰有一项不同的样品对。存在其他未登记的变量时，须在解释条件差异前补全记录。
+## 归组与检出
 
-如已查实取样、前处理、进样、稀释及仪器响应可比，在各针填写共同 `comparison_set`，保留判定依据。可填 `injection_volume_ul`、`dilution_factor`（用数字）；这些字段或 `comparison_set` 在两针间不一致时跳过比较。未给可比组时，数值差异标为 `provisional`。每个条件差异包括左右两针的原值、差值、右/左比值、响应定义、两个观测编号和限制。在没有重复或独立校准的情况下，将其用于挑选复验条件。
+同组内每对观测均须在同方法、同检测器、同通道及 RT 容差内匹配，每针至多一个观测。匹配依据如下。
 
-## 匹配和响应
+| 观测 | 归组证据 |
+| --- | --- |
+| MS | 已知且相同的极性，实测 m/z 在容差内。有可比的伴随 UV 谱时同时核对谱形。 |
+| UV | 实测波长一致（容差 0.05 nm），另有同波长网格的 PDA 谱形、匹配的伴随离子或同一独立参照支持。人工确认参照时填写 `reference_id` 并保存来源。 |
+| 跨底物 | 除上述要求，还须有同一独立参照，或同时有离子与 UV 谱形支持。仅有固定波长 UV、相近 RT 或同名义质量时分开追踪。类似转化可在结构假说中关联。 |
 
-跨反应条目比较时，程序也会核对登记在反应或样品顶层的 `reagents`、`additives`、`catalysts` 和 `solvent`。同一因素采用统一字段和表述。单变量条件对需有明确的底物对应或共同的已知反应编号。只有通道失败时，状态 `channel_processing_failed` 可在 `channel_failures` 中找到对应原因，其余通道仍可使用。
+若多个近邻峰竞争，或 A 与 B、B 与 C 匹配而 A 与 C 不匹配，程序保留 `match_edges`，将相关观测标为 `ambiguous`，响应留空。不同通道分别编号。`associations` 保留 UV–MS 对应及竞争峰。复核底物、加合物、源内碎片及其他共洗脱信号后再统计化合物数。共洗脱 UV 面积保留在原观测上。
 
-MS 内标响应比按采集函数核对。不同函数确有经验证的响应比方法时，各针在 `normalizers` 条目中填写相同的 `cross_function_validation_id`，指向该方法的验证记录。函数信息缺失时，相关比值比较标记 `standard_acquisition_function_unverified`。UV 内标与分析峰还须使用相同实测波长（容差 0.05 nm）。
+`matrix` 按特征组和进样记录状态、响应和来源。实际覆盖且无匹配峰记为 `no_matched_peak`。覆盖未知、超出 RT 范围、方法不同及读取失败分别记录。痕量、共洗脱等观测保留原状态，缺失或不合格的数值留空。用 `observations`、`inputs`、`coverage`、`failures`、`channel_failures` 和扫描号回查原因。
 
-- 在同一方法、检测器、通道中比较时间接近的峰。MS 需要极性和实测 m/z 一致。UV 需要同波长，并有同网格 PDA 谱形、一致的伴随离子或已有的同一独立参照证据。可在经人工确认的观测中保留同一 `reference_id` 和相应来源。某个反应体系的常见底物、加合离子、源内碎片可各自形成轨迹，汇总为化合物或计算组分总数前应复核其关系。
-- 跨底物匹配要求同一独立参照，或同时具备离子与 UV 谱形支持。只有固定波长 UV、相近 RT 或相同名义质量时，保留各自的轨迹。相似反应类型可在结构假说中关联。各检测通道保留独立编号，峰的 UV–MS 对应见 `associations`。时序相符支持进一步核对，遇到多个可能对应时保留所有关联。
-- 一个组的每一对成员均须满足匹配条件，每针至多一个观测。多个邻峰竞争同一观测，或仅有 A→B、B→C 的链式相似时，保留 `match_edges` 及各观测，成员以 `ambiguous` 暂存，响应留空。禁止依据多义的离子面积拆分共洗脱的 UV 区域。
-- `matrix` 含组分 × 进样的检出状态、数值和来源。覆盖范围内未匹配到峰为 `no_matched_peak`，覆盖未知、超出所登记 RT、方法不同、读取失败各有独立状态。痕量、共洗脱等观测保留其来源状态。缺失或面积不合格的数值留空。提取的暂定区域面积、空白共现和制备可比性未经核验都会在条件比较中标为 `provisional`。单次观测和候选匹配均可回查 `observations`、`inputs`、`coverage`、`failures` 和实测扫描编号。
-- 无内标时可比较同一轨迹的原面积。经复核的实际内标可按样品为某个分析通道配置 `normalizers`，例如 `{"F1:MS:161:+":{"observation_id":"实际内标峰编号","standard_id":"IS1","addition_id":"同一加入量和取样方案编号"}}`。程序从该针内标观测取面积，核对两针内标身份、方案和通道。UV 须同波长同通道，MS 须极性相同，另由分析者核实响应和基质可比性。无有效内标响应时该比值留空。表内各组响应仅用于同组比较。
+若同一进样的同一通道既有有效峰，又有未采样或点数不足的分段，追踪程序会报 `peak overlaps a failed acquisition` 并停止。保留原提取结果。可用覆盖完整的通道另建提取清单，记录排除的通道和区间。
+
+## 面积与条件差异
+
+同一轨迹可比较原面积。两针已知强度单位不同时跳过，单位缺失时标记 `intensity_unit_unverified`。未分开区域（`unresolved_region_area`）保留边界和原面积，单组分响应及涉及该区域的内标比值留空。
+
+使用内标时，在各针的 `normalizers` 中，按分析通道填写实测内标峰编号、内标编号和取样加标方案编号。
+
+```json
+{"F1:MS:161:+":{"observation_id":"IS_PEAK_ID","standard_id":"IS1","addition_id":"P1"}}
+```
+
+分析峰与内标须来自同一针，强度单位一致。UV 须同通道且实测波长相符（容差 0.05 nm）。MS 须同极性。跨函数须有经验证的响应比方法，在两针填写相同的 `cross_function_validation_id`。采集函数未知时比较标记 `standard_acquisition_function_unverified`。跨针比较还须核对内标身份、方案、通道及基质响应可比性。内标无效时比值留空。
+
+`comparisons` 记录两端的条件值、观测编号、响应定义与响应值、差值（右减左）、比值（右除左）和限制。区域面积暂定、空白共现或制备可比性未核实时标记 `provisional`。响应仅用于同组比较。缺少重复或独立校准时，用于选择复验条件。
 
 ## 鉴定后重算
 
-已知强度单位不同的两针不比较原面积。单位未登记时，数值差异标为暂定（`intensity_unit_unverified`）。内标与待测峰在同一针内须使用相同的强度单位。标为 `unresolved_region_area` 的区域可回看其积分边界和原面积，单组分及涉及该区域的内标响应留空。
-
-输出保留原谱峰编号、检测器、边界、面积、匹配边、归组与比较。自动组编号基于固定输入中的成员观测；改变进样集合、参数或峰边界可能改变组编号。采用分离鉴定或标准回注结果修正时，登记更新文件，其中 `assignments` 的键为已有的具体观测，值为复核后的组号。拆分、合并时列出所有受影响的归属，包括竞争峰。组内方法/通道须一致且每针最多一个观测。对同一化合物的不同通道，在后续假说/鉴定记录中关联各轨迹。
+输出保留峰编号、边界、面积、匹配关系和条件比较。改变样品集合、阈值或积分边界可能改变自动组号。分离鉴定或标准品回注支持拆分、合并时，在 `reason` 记录鉴定与原峰的对应依据，在 `assignments` 登记全部受影响的观测（含竞争峰）与复核后的组号。同组须同方法、同检测器、同通道、同极性且每针最多一峰。同一化合物的不同通道在鉴定记录中关联。
 
 ```json
 {
-  "reason": "填写实际鉴定记录、样品对应和重看谱图的依据",
-  "assignments": {
-    "OBS_ID_A": "U017",
-    "OBS_ID_B": "U017",
-    "OBS_ID_C": "U024"
-  }
+  "reason": "分离鉴定及回注记录，填写样品、扫描和对应依据",
+  "assignments": {"OBS_ID_A":"U017", "OBS_ID_B":"U017", "OBS_ID_C":"U024"}
 }
 ```
 
+沿用上一版输入及提取、匹配参数，另存新版。下例沿用首条命令的阈值。
+
 ```powershell
-python -X utf8 scripts/track_features.py batch.json observations.json tracking_v2.json --overrides reviewed_groups.json
+python -X utf8 scripts/track_features.py batch.json observations.json tracking-v2.json --rt-tolerance 0.03 --mz-tolerance 0.3 --uv-similarity 0.98 --overrides reviewed_groups.json
 ```
 
-用上一版的输入、提取和匹配参数重跑，保留两个版本。从新 `matrix` 与 `comparisons` 更新条件判断，再交给[结构假说、分离与鉴定反馈](discovery-review.md)更新候选排名。
+复核新版 `matrix` 与 `comparisons`，保留旧版，再更新[结构假说与分离顺序](discovery-review.md)。
