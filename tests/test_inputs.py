@@ -26,6 +26,8 @@ class TaskInputs(unittest.TestCase):
         example = ROOT / "references" / "input-manifest.example.json"
         batch = json.loads(example.read_text(encoding="utf-8"))
         (self.base / batch["samples"][0]["data_file"]).mkdir()
+        self.assertEqual(inspect(batch, self.base)["missing"][0]["item"], "task")
+        batch["task"] = "known_target"
         self.assertEqual(inspect(batch, self.base)["missing"], [])
         del batch["reactions"]["R01"]["product"]
         batch["task"] = "known_target"
@@ -111,12 +113,12 @@ class TaskInputs(unittest.TestCase):
         self.assertNotIn("I01", result["eligible_injections"])
         self.assertIn("export_path", [m["item"] for m in result["missing"]])
 
-    def test_missing_declared_profile_blocks_only_its_injection(self):
+    def test_missing_declared_profile_blocks_the_whole_batch(self):
         sample = self.batch["samples"][0]
         sample.update(format="dac", profile="data/missing.bin")
         result = inspect(self.batch, self.base)
-        self.assertEqual([m["item"] for m in result["missing"]], ["profile"])
-        self.assertEqual(result["eligible_injections"], ["I02", "BL01"])
+        self.assertIn("profile", [m["item"] for m in result["missing"]])
+        self.assertEqual(result["eligible_injections"], [])
 
     def test_missing_chemistry_limits_only_structure_inference(self):
         self.batch["reactions"] = {}
@@ -125,20 +127,29 @@ class TaskInputs(unittest.TestCase):
             with self.subTest(task=task):
                 self.batch["task"] = task
                 result = inspect(self.batch, self.base)
-                self.assertFalse(result["missing"])
-                self.assertEqual(result["eligible_injections"], ["I01", "I02", "BL01"])
+                self.assertEqual([m["item"] for m in result["missing"]],
+                                 ["substrates", "substrates"] if task == "structure_hypothesis" else [])
+                self.assertEqual(result["eligible_injections"], [] if task == "structure_hypothesis" else ["I01", "I02", "BL01"])
                 limits = [m["item"] for m in result["limitations"]]
                 self.assertIn("conditions", limits)
-                self.assertEqual(limits.count("substrates"), 2 if task == "structure_hypothesis" else 0)
 
-    def test_missing_or_duplicate_source_isolated(self):
+    def test_missing_or_duplicate_source_holds_the_batch(self):
         a, b, blank = self.batch["samples"]
         b["data_file"] = a["data_file"]
         result = inspect(self.batch, self.base)
-        self.assertEqual(result["eligible_injections"], [blank["injection_id"]])
+        self.assertEqual(result["eligible_injections"], [])
+        self.assertIn("duplicate_source", [m["item"] for m in result["missing"]])
         b["data_file"] = "absent.csv"
         result = inspect(self.batch, self.base)
-        self.assertEqual(result["eligible_injections"], ["I01", "BL01"])
+        self.assertEqual(result["eligible_injections"], [])
+        self.assertIn("data_file", [m["item"] for m in result["missing"]])
+
+    def test_different_exports_cannot_relabel_one_offline_raw_as_two_injections(self):
+        for sample in self.batch["samples"][:2]:
+            sample.update(path=sample["data_file"], data_file="offline.raw")
+        result = inspect(self.batch, self.base)
+        self.assertEqual(result["eligible_injections"], [])
+        self.assertEqual([m["item"] for m in result["missing"]], ["duplicate_source"])
 
     def test_off_plate_reference_does_not_require_a_well(self):
         self.batch["layout"] = "plate"

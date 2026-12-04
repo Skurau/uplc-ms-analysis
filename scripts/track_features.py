@@ -414,6 +414,9 @@ def track(batch, peaks, overrides=None, rt_tolerance=0.03, mz_tolerance=0.3, uv_
         comparisons.extend(compare_conditions([r for r in rows if r["response"] is not None],
                                                samples, conditions, observations, group))
     return {"task": "feature_tracking", "schema_version": 1, "groups": groups,
+            "search_scopes": [{"injection_id": source["injection_id"], **fn["search_scope"]}
+                              for source in peaks.get("inputs", []) for fn in source.get("functions", [])
+                              if fn.get("search_scope")],
             "observations": list(observations.values()), "matrix": matrix, "comparisons": comparisons,
             "associations": associations, "match_edges": edges, "conditions": conditions,
             "rt_alignments": {i: s["rt_alignment"] for i, s in samples.items() if s.get("rt_alignment")},

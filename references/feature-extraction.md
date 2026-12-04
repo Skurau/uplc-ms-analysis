@@ -14,6 +14,7 @@ python -X utf8 scripts/extract_features.py batch.json --out observations.json
 | --- | --- |
 | `channel_id,detector,rt_min,intensity` | 通道编号、检测器（`UV` 或 `MS`）、保留时间（min）、原始强度。同一通道按时间严格递增，保留完整曲线。 |
 | `wavelength_nm` 或 `mz,polarity` | UV 填波长（nm），MS 填 m/z 和极性（`+`、`-`、`unknown`）。 |
+| `acquisition_type,precursor_mz,product_mz` | SIR 可填 `acquisition_type=SIR` 并给出 `mz`。MRM 填 `MRM`、母离子 m/z、子离子 m/z 和极性；同时给出的 `mz` 须与母离子一致。每个实测跃迁使用独立 `channel_id`。 |
 | `scan`（可选） | 原始扫描号。省略时以从 1 开始的点号记录峰位（`apex_point_index`）。 |
 | `timebase`、`intensity_unit`（可选） | 据采集记录填写时钟标识及强度单位，同一通道须一致。缺省时各通道使用自己的时钟标识，单位留空。 |
 
@@ -29,6 +30,10 @@ python -X utf8 scripts/extract_features.py batch.json --out observations.json
 ```
 
 ## DAC 数值导出
+
+Windows 工作站安装并注册 32 位 Waters DAC 后，首次分析入口可从 MassLynx RAW 直接读取 **SIR 和 MRM**。SIR 保留监测质量，MRM 保留母离子 Q1、子离子 Q3 和采集极性。每条色谱按函数号及该函数中的通道号读取，沿用该通道的扫描号、实测保留时间和强度。一次进样内可同时处理这些通道、PDA 与已支持的全扫描函数。[Waters MassLynx 接口手册，第 7.2.4、7.2.9 节](https://help.waters.com/content/dam/waters/en/support/usermanuals/2006/71500123505/71500123505v01.pdf)
+
+首次入口默认读取全部实测定向通道。若手动指定 `functions`，SIR 可填 `"masses":[534]`，MRM 可填 `"transitions":[{"precursor_mz":112.97,"product_mz":52.9}]`，均需填写对应的 `function`、`detector:"MS"` 和 `polarity`。也可用 `channel_indices` 指定从 1 开始的实际通道号。在 `targets` 中为 MRM 候选明确登记 `reaction_id`、`role:"candidate_product"`、`polarity`、`precursor_mz` 和 `product_mz`。只给单个 m/z 时，候选比较会报告缺少可匹配的 MRM 跃迁。定向色谱可定位已监测通道的信号，结构鉴定仍需相应参照或独立证据。
 
 此处的 DAC 格式指同一针的数值 JSON（含 `functions`、`curves`）及可选扫描二进制（`profile`）。二进制每条记录按小端排列，依次为 int32 函数号、int32 扫描号、float32 RT（min）、int32 点数、float32 轴数组、float32 信号数组。厂商 RAW 须先用已验证的读取器导出。已有逐峰表可按[追踪指南](feature-tracking.md)整理后直接归组。
 
@@ -59,7 +64,9 @@ python -X utf8 scripts/extract_features.py batch.json --out observations.json
 
 ## 找峰、积分与通道覆盖
 
-UV 和 MS 分别找局部峰。突出度阈值取绝对下限、曲线强度范围乘比例、一阶差分 MAD 估算的噪声乘系数三者中的最大值。默认值为 `min_prominence=0`、`relative_prominence=0.01`、`noise_multiplier=6`、`min_width_scans=1`（点）、`max_half_width_min=0.10`（min）。可在 `detection.UV` 或 `detection.MS` 调整。用参照、空白和低响应样核查阈值，同通道的大峰会抬高相对阈值。
+UV 和 MS 分别找局部峰。对已登记的目标离子（含显式登记的内标离子），突出度阈值为本条曲线一阶差分 MAD 估算的噪声乘 `noise_multiplier`。同方法的空白按同一组反应目标和相同规则找峰，分别估算本针噪声。有明确反应关联的空白仅核对该反应。目标应匹配实测极性和 m/z，MRM 还须匹配已登记的母离子与子离子。对 UV 和其他 MS 通道，阈值取绝对下限、噪声乘系数、曲线强度范围乘比例三者的最大值。
+
+默认检测参数为 `noise_multiplier=6`、`min_prominence=0`、`relative_prominence=0.01`、`min_width_scans=1`（点）、`max_half_width_min=0.10`（min）。可在 `detection.UV` 或 `detection.MS` 调整。`coverage` 记录实测噪声、`prominence_threshold`、生效的各项 `threshold_terms`、选择依据 `threshold_basis` 与对应的 `registered_targets`。未采到曲线、点数不足或处理失败时，阈值和噪声留为 null，原因见该条 `status` 和 `error`。
 
 程序以局部谷底为边界，扣除直线基线，按实测 RT 梯形积分。结果保留扫描号或点号、边界、基线端点、阈值、面积和质量状态。边界无效或净面积非正时留空。邻峰分离不足时，`unresolved_region_area` 标记需复核的区域面积。完全共洗脱仍可能只见单峰。面积单位为原信号单位乘 min。跨样比较另核对进样量、内标和制备可比性。
 

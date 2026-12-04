@@ -1,0 +1,18 @@
+{
+  "task": null,
+  "layout": null,
+  "samples": [
+    {
+      "injection_id": "",
+      "sample_id": "",
+      "data_file": "",
+      "role": null,
+      "method_id": "",
+      "reaction_id": "",
+      "plate_id": "",
+      "well": "",
+      "conditions": {}
+    }
+  ],
+  "reactions": {}
+}

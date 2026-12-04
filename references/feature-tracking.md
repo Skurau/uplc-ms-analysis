@@ -10,7 +10,7 @@ python -X utf8 scripts/track_features.py batch.json observations.json tracking.j
 
 ## 样品与条件清单
 
-- 用唯一的 `injection_id` 关联观测，填写 `sample_id`、实测方法 `method_id`。反应样品的 `role` 默认为 `reaction`，参照可用 `blank`、`reagent_blank`、`substrate_blank`、`standard` 或 `qc`。组内有空白信号时记录 `observed_in_blank`。缺空白时，反应来源待核实。
+- 用唯一的 `injection_id` 关联观测，填写 `sample_id`、实测方法 `method_id`。根据样品记录核实从目录或明细表整理的进样角色。手工清单中省略 `role` 按原约定表示 `reaction`。参照可用 `blank`、`reagent_blank`、`substrate_blank`、`standard` 或 `qc`。组内有空白信号时记录 `observed_in_blank`。缺空白时，反应来源待核实。
 - 在 `conditions` 记录所有比较因素，统一名称、单位和底物编号，如 `{"substrate_id":"S01","base":"DIPEA","temperature_C":25,"time_h":2}`。反应默认值可填在 `reactions[reaction_id].conditions`，样品值优先。也可用 `substrates` 登记底物集合。程序同时核对反应或样品顶层的 `reagents`、`additives`、`catalysts` 和 `solvent`。
 - 条件未知时留空。配对要求两份不同反应样品的已登记因素都齐全，仅一项取值不同，并有明确的底物对应或共同的反应编号。未登记的变量须在解释差异前核实。
 - 核实取样、前处理、进样、稀释及仪器响应可比后，在各针填同一 `comparison_set` 并保存依据。可另填数值型 `injection_volume_ul` 和 `dilution_factor`。两针的上述三项中任一不一致即跳过比较。均未填 `comparison_set` 时，比较标为暂定（`provisional`）。

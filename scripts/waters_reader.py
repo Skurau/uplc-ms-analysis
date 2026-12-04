@@ -22,7 +22,7 @@ def detect_source(path: Path) -> str:
     raise ValueError(f"unsupported or incomplete chromatographic source: {path}")
 
 
-def read_raw(raw: Path, destination: Path) -> tuple[Path, Path]:
+def read_raw(raw: Path, destination: Path) -> tuple[Path, Path | None]:
     """Export one explicit RAW to a new directory, compatible with dac_traces."""
     raw, destination = Path(raw).resolve(strict=True), Path(destination).resolve()
     if detect_source(raw) != "waters_raw":
@@ -43,4 +43,5 @@ def read_raw(raw: Path, destination: Path) -> tuple[Path, Path]:
     if proc.returncode:
         detail = proc.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"Waters DAC export failed for {raw.name}: {detail}")
-    return destination / "channels.json", destination / "scans.bin"
+    profile = destination / "scans.bin"
+    return destination / "channels.json", profile if profile.stat().st_size else None

@@ -9,6 +9,8 @@ import numpy as np
 
 from batch_sources import dac_source
 from extract_features import profile_scans
+from extraction_targets import analytical_targets
+from mass_scope import representative_scope
 
 
 PDA_PANEL_NM = (210, 220, 254, 270, 280, 300, 320, 360)
@@ -25,6 +27,10 @@ def registered_ions(batch, sample, polarity):
             continue
         if target.get("method_id") not in (None, sample.get("method_id")):
             continue
+        if target.get("injection_id") not in (None, sample.get("injection_id")) or target.get("sample_id") not in (None, sample.get("sample_id")):
+            continue
+        if "product_mz" in target or "precursor_mz" in target:
+            continue
         if target.get("reaction_id") not in (None, sample.get("reaction_id")):
             continue
         if target.get("polarity") not in (None, polarity):
@@ -33,6 +39,8 @@ def registered_ions(batch, sample, polarity):
         if not math.isfinite(mass) or not mass.is_integer() or not 1 <= mass <= 100000:
             raise ValueError("registered nominal_mz must be a positive integer <= 100000")
         masses.add(int(mass))
+    masses.update(math.floor(t["mz"] + .5) for t in analytical_targets(batch, sample)
+                  if t["polarity"] == polarity and "mz" in t and .5 <= t["mz"] < 100000.5)
     return sorted(masses)
 
 
@@ -53,9 +61,11 @@ def representative_ions(scans):
     return sorted(int(m) for m in sorted(eligible, key=lambda m: (-(high[m] - low[m]), m))[:MS_PANEL_SIZE])
 
 
-def auto_functions(metadata: Path, profile: Path | None, batch, sample):
+def auto_functions(metadata: Path, profile: Path | None, batch, sample, *, search_scopes=None):
     explicit = sample.get("functions", batch.get("functions"))
     if explicit is not None:
+        if search_scopes is not None:
+            search_scopes.extend(f["search_scope"] for f in explicit if f.get("search_scope"))
         return explicit, []
     doc = json.loads(Path(metadata).read_text(encoding="utf-8-sig"))
     if profile is None:
@@ -75,20 +85,28 @@ def auto_functions(metadata: Path, profile: Path | None, batch, sample):
                       bool(re.search(r"\b(SQD[ -]?2|SQ Detector 2|ACQUITY QDa)\b", instrument, re.I)))
     uv_axes, ms_scans, requested, mz_ranges = {}, {}, {}, {}
     reasons = []
+    targeted = []
+    representative = sample.get("representative_ions_confirmed", batch.get("representative_ions_confirmed")) is True
     for f, fn in metadata_by_fn.items():
         typ = fn["type"].casefold()
-        if typ == "diode array":
+        if typ in {"sir", "mrm"} and fn.get("chromatogram_channels"):
+            from targeted_channels import targeted_spec
+            targeted.append(targeted_spec(fn))
+            reasons.append(f"F{f}: {fn['chromatogram_channels']} acquired {typ.upper()} chromatogram channels.")
+        elif typ == "diode array":
             uv_axes[f] = None
         elif typ == "scan":
             polarity = fn.get("polarity", "unknown")
             registered = registered_ions(batch, sample, polarity)
             status = flags.get(f, {})
             verified = fn["scans"] > 0 and set(status) == set(range(1, fn["scans"] + 1)) and all(v == 1 for v in status.values())
-            if verified and (low_resolution or registered):
+            if verified and (registered or representative and low_resolution):
                 requested[f] = registered
                 ms_scans[f] = []
             else:
-                reasons.append(f"F{f}: nominal screening lacks verified profile scans or a nominal-resolution/registered-ion basis.")
+                reasons.append(f"F{f}: no eligible, declared nominal search for this acquisition.")
+                if representative and search_scopes is not None:
+                    search_scopes.append(representative_scope(f, None, []))
         else:
             reasons.append(f"F{f}: {fn['type']} has no automatic full-scan screening rule.")
     for f, scan, rt, axis, signal in profile_scans(profile, doc, set(uv_axes) | set(ms_scans)):
@@ -99,9 +117,9 @@ def auto_functions(metadata: Path, profile: Path | None, batch, sample):
             if len(axis):
                 low, high = mz_ranges.get(f, (math.inf, -math.inf))
                 mz_ranges[f] = min(low, float(axis[0])), max(high, float(axis[-1]))
-            if not requested[f]:
+            if representative and low_resolution:
                 ms_scans[f].append((axis, signal))
-    chosen = []
+    chosen = targeted
     for f, axis in uv_axes.items():
         if axis is None or len(axis) == 0:
             reasons.append(f"F{f}: empty PDA acquisition axis.")
@@ -114,17 +132,27 @@ def auto_functions(metadata: Path, profile: Path | None, batch, sample):
                        "intensity_unit": metadata_by_fn[f].get("intensity_unit") or "native DAC PDA response"})
         reasons.append(f"F{f}: representative PDA panel {wavelengths} nm within acquired {lo:g}..{hi:g} nm.")
     for f, scans in ms_scans.items():
-        masses = requested[f] or representative_ions(scans)
+        panel = representative_ions(scans)
+        masses = sorted(set(requested[f]) | set(panel))
+        span = mz_ranges.get(f)
+        panel_scope = None
+        if representative and low_resolution:
+            panel_scope = representative_scope(f, span, masses)
+            panel_scope.update(representative_mz=panel, registered_mz=requested[f])
+            if search_scopes is not None:
+                search_scopes.append(panel_scope)
         if masses:
             fn = metadata_by_fn[f]
             polarity = fn.get("polarity")
             chosen.append({"function": f, "detector": "MS", "polarity": polarity if polarity in {"+", "-"} else "unknown",
                            "masses": masses, "intensity_unit": fn.get("intensity_unit") or "native DAC MS intensity"})
-        span = mz_ranges.get(f)
+            if panel_scope:
+                chosen[-1]["search_scope"] = panel_scope
         observed_range = f" Acquired m/z {span[0]:g}..{span[1]:g}." if span else ""
-        if requested[f]:
-            reasons.append(f"F{f}: registered nominal ions {masses}." + observed_range)
+        if not panel_scope:
+            reasons.append(f"F{f}: registered nominal ions {requested[f]}." + observed_range)
         else:
-            reasons.append(f"F{f}: per-injection representative nominal ions {masses}, up to {MS_PANEL_SIZE} by "
-                           "descending between-scan intensity range, ties by lower m/z. Other ions were not peak-screened." + observed_range)
+            reasons.append(f"F{f}: per-injection representative nominal ions {panel}, up to {MS_PANEL_SIZE} by "
+                           f"descending between-scan intensity range, ties by lower m/z. Registered ions: {requested[f]}. "
+                           "Only their union was peak-screened." + observed_range)
     return sorted(chosen, key=lambda item: item["function"]), reasons

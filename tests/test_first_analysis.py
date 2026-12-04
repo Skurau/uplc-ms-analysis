@@ -53,3 +53,56 @@ class IndependentFirstAnalysisTests(unittest.TestCase):
             target, = result["target_screen"]["targets"]
             self.assertEqual([row["injection_id"] for row in target["ranking"]], ["b", "a"])
             self.assertEqual(len(result["selection"]["selected"]), 2)
+
+    def test_candidate_report_is_independent_of_quantitative_references(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            samples = []
+            for name in ("ref", "is", "a", "b"):
+                sample = {"injection_id": name, "sample_id": name, "method_id": "LC", "data_file": name + ".csv"}
+                if name in ("ref", "is"):
+                    sample.update(role="standard", reference_for=[{"target_id": "P", "component":
+                                  "product" if name == "ref" else "internal_standard"}])
+                else:
+                    sample.update(role="reaction", reaction_id="r", substrate_id="S", conditions={"additive": name})
+                samples.append(sample)
+                with (root / sample["data_file"]).open("w", newline="") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(["channel_id", "detector", "rt_min", "intensity", "wavelength_nm", "polarity", "mz"])
+                    for i in range(100):
+                        height = max(0, 5 - abs(i - 25)) * (2 if name == "b" else 1)
+                        standard = max(0, 4 - abs(i - 75))
+                        uv = (0 if name == "is" else height) + (0 if name == "ref" else standard)
+                        writer.writerow(["PDA:270", "UV", i / 100, uv, 270, "", ""])
+                        if name in ("a", "b"):
+                            for sign, mass in (("+", 201), ("-", 199)):
+                                writer.writerow(["MS:" + sign, "MS", i / 100, height, "", sign, mass])
+            reaction = {"product": {"structure_ref": "P", "mz_positive": 201., "mz_negative": 199.},
+                        "substrates": [{"structure_ref": "S"}], "internal_standard": {"status": "used", "name": "IS"}}
+            manifest = {"layout": "individual", "format": "trace_csv", "samples": samples, "reactions": {"r": reaction}}
+            for mode in ("both", "incomplete", "candidate_only"):
+                with self.subTest(mode=mode):
+                    if mode == "incomplete":
+                        del reaction["internal_standard"]
+                    batch = root / "batch.json"
+                    batch.write_text(json.dumps(manifest), encoding="utf-8")
+                    dest = root / mode
+                    extra = [] if mode == "candidate_only" else ["--task", "known_target"]
+                    run = subprocess.run([sys.executable, "-B", str(SCRIPTS / "first_analysis.py"), str(batch),
+                                          "--prompt", "比较添加剂信号", "--task", "candidate_comparison", *extra,
+                                          "--out", str(dest)], capture_output=True)
+                    self.assertEqual(run.returncode, 2 if mode == "incomplete" else 0, run.stderr)
+                    if mode == "incomplete":
+                        review = json.loads((dest / "input_review.json").read_text(encoding="utf8"))
+                        self.assertEqual(review["status"], "needs_information")
+                        self.assertIn("internal_standard", [m["item"] for m in review["preflight"]["known_target"]["missing"]])
+                        self.assertFalse((dest / "scientific.json").exists())
+                        self.assertFalse((dest / "candidate_results.xlsx").exists())
+                        continue
+                    data = json.loads((dest / "scientific.json").read_text(encoding="utf8"))
+                    self.assertTrue((dest / "candidate_results.xlsx").is_file())
+                    self.assertEqual(data["candidate_comparison"]["summary"]["paired_injections"], 2)
+                    if mode == "both":
+                        self.assertEqual(data["target_screen"]["targets"][0]["status"], "screened")
+                    else:
+                        self.assertFalse(data["target_screen"])

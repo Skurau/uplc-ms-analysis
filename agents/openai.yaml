@@ -1,3 +1,3 @@
 interface:
   display_name: "UPLC-MS 谱图解析"
-  short_description: "复核已知产物的检出与定量，追踪未知峰的条件响应，评估结构假说与分离顺序"
+  short_description: "比较底物与添加剂的影响，复核已知产物定量，追踪未知峰并评估结构假说"

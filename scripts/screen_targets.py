@@ -154,7 +154,10 @@ def screen(observations, batch):
         method = target["method_id"]
         result = {"target_id": target["target_id"], "method_id": method,
                   "identity_status": target.get("identity_status", "reference_supported"),
+                  "registered_references": {key: target[key] for key in COMPONENTS if key in target},
                   "rows": [], "ranking": [], "pairs": [], "reference_status": {}}
+        if "reaction_ids" in target:
+            result["reaction_ids"] = target["reaction_ids"]
         results.append(result)
         choices = []
         for component in COMPONENTS:

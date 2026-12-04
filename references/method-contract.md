@@ -25,9 +25,7 @@ P 指目标产物，IS 指内标，RT 指保留时间。按报告量核实方法
 - 仅当关键目标 MS 孔的选针歧义未解、至少一个其他目标 MS 孔可判断且所有可判断孔均为阴性、剩余孔仅有 PDA/UV、已有记录及参照仍不足以归属时，暂缓整板正式积分和定量。保留本板证据，其他板继续。
 - 正式 `Relative_Yield` 按板和适用方法组计算，重复板分别计算。全组须已处理并分类，且具备 `allow_formal_normalization` 资格。分母只用 `Quant_Validity=true` 且 `Response_Status=reliable` 的合格目标孔。完整合格组全为可靠零值时记 0，部分完成时留空。绝对收率 `Yield` 需相容的独立实测 ¹H NMR 校准。
 
-## 积分评分与可重复性
+## 积分评分与计算溯源
 
 - 经验证可执行的 UV 试行规则按信号与实际采样（20）、基线（25）、边界稳健性（25）、分离与干扰（30）评分。仅在模型适用且四项证据齐全时分别给 P 和主内标打分，两者均有分时主分取较低者。缺项或 MS EIC 无适用模型时留空并记明原因。模型状态为 `trial_not_validated`。分别记录 `Evidence_Grade`、`Review_Status`、`Response_Status` 和 `Quant_Validity`。诊断提示用于复核，报告限制取决于实际证据。
-- 完整四件套的正式 SHA-256 验收由两人在两台电脑上完成五次干净构建（A1/A2/A3/B1/B2）。每次从 RAW 重提取，重放同一锁定决定，四个文件均须匹配同一批准基准。不同格式单独登记清单和基准。以锁定结果生成文件记为报告重放，直接分发批准文件的原字节记为统一发布。
-
-运行 `python -X utf8 "<Skill>/scripts/compare_runs.py" "<基准目录>" "<对照目录>"`。每个目录使用 `result_manifest.json`（相对文件路径映射到 SHA-256），只保存部分文件时可使用含 `fresh_artifact_sha256` 的 `run_receipt.json`。分别报告登记数与实际核验数。双方都保留对应文件且哈希不同时，可查看 `decision_lock.json` 等计算记录及 `support/neighbor_anchor_audit.json` 的字段差异。退出码 0 表示登记的哈希一致，1 表示有差异，2 表示清单或文件无效。报告结果时注明核实过的清单范围与来源。
+- 完整四件套记录本次提取、积分和报告生成所用的版本。文件清单保存相对路径和 SHA-256。回查峰面积或邻峰取舍时，可从 `decision_lock.json` 和 `support/neighbor_anchor_audit.json` 定位该进样的扫描索引、边界和基线依据。

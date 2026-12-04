@@ -161,7 +161,7 @@ def check_conditions(sheet, issues, language=None):
     return len(numeric_groups), len(single_groups) if single_groups is not None else None
 
 
-def inspect_compact(directory, manifest=None, *, compare_conditions=False, language=None):
+def inspect_compact(directory, manifest=None, *, compare_conditions=False, language=None, scientific=None):
     from openpyxl import load_workbook
     from pypdf import PdfReader
 
@@ -185,7 +185,15 @@ def inspect_compact(directory, manifest=None, *, compare_conditions=False, langu
         workbook_language = language or ("en" if "Results" in book.sheetnames else "zh")
         conditions = label("Conditions", workbook_language)
         results = label("Results", workbook_language)
-        if conditions in book.sheetnames:
+        if scientific is not None:
+            from candidate_delivery import candidate_workbook_issues, other_report_issues
+            issues.extend(candidate_workbook_issues(book, scientific, language=workbook_language,
+                                                   evidence_pdf=pdf_path.name))
+            groups = scientific["candidate_comparison"]["groups"]
+            group_count = sum(bool(g["comparisons"]) for g in groups)
+            single_count = sum(g["status"] == "single_injection" for g in groups)
+            issues.extend(other_report_issues(directory, {book_path, pdf_path}))
+        elif conditions in book.sheetnames:
             if book.sheetnames[0] != conditions:
                 issues.append(f"Place the {conditions} sheet first when present.")
             group_count, single_count = check_conditions(book[conditions], issues, language)
@@ -261,4 +269,6 @@ def inspect_compact(directory, manifest=None, *, compare_conditions=False, langu
     return {"profile": "compact", "checked_files": [book_path.name, pdf_path.name],
             "result_records": len(locators), "comparison_groups": group_count, "single_condition_groups": single_count,
             "pdf_pages": {"evidence": count}, "issues": issues,
-            "manual_checks": ["Plot legibility and interpretations", "Consistency of reported results with source data"]}
+            "manual_checks": (["PDF peak traces and annotations; only page identity and links were verified",
+                               "Peak identity and correspondence with raw acquisitions"] if scientific is not None else
+                              ["Plot legibility and interpretations", "Consistency of reported results with source data"])}

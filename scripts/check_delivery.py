@@ -156,10 +156,18 @@ def inspect_summary(path, evidence_pages, issues, manifest=None, language=None):
         book.close()
 
 
-def inspect(directory, profile=None, manifest=None, *, compare_conditions=False, language=None):
+def inspect(directory, profile=None, manifest=None, *, compare_conditions=False, language=None, scientific=None):
     from openpyxl import load_workbook
     from pypdf import PdfReader
 
+    if scientific is not None and profile is None and not any(compact_files(directory)):
+        from candidate_delivery import BOOK_NAME, SUMMARY_NAME, validate_delivery
+        record = read_json(scientific)
+        issues = validate_delivery(directory, record, language=language)
+        sources = {s["injection_id"] for s in record["candidate_comparison"]["samples"]}
+        issues.extend(manifest_issues(manifest, sources))
+        return {"profile": "candidate", "checked_files": [BOOK_NAME, SUMMARY_NAME], "issues": issues,
+                "result_records": len(sources), "manual_checks": ["Chromatogram interpretation and peak identity"]}
     if profile is None:
         compact = any(compact_files(directory))
         full = any(full_candidates(directory, num, label, ext) for num, (label, ext) in FILE_NAMES.items())
@@ -167,11 +175,14 @@ def inspect(directory, profile=None, manifest=None, *, compare_conditions=False,
             raise ValueError("Both compact and full filenames are present. Select --profile compact or --profile full.")
         profile = "full" if full else "compact"
     if profile == "compact":
-        return inspect_compact(directory, manifest, compare_conditions=compare_conditions, language=language)
+        return inspect_compact(directory, manifest, compare_conditions=compare_conditions, language=language,
+                               scientific=read_json(scientific) if scientific is not None else None)
     if profile != "full":
         raise ValueError(f"Unknown delivery profile: {profile}")
     if compare_conditions:
         raise ValueError("--compare-conditions requires the compact profile.")
+    if scientific is not None:
+        raise ValueError("--scientific applies to candidate reports or a compact candidate delivery.")
     files = find_deliverables(directory)
     issues = []
     template = load_workbook(files["01"], data_only=False)
@@ -213,6 +224,7 @@ def inspect(directory, profile=None, manifest=None, *, compare_conditions=False,
 
 def tracking_report(data, withheld=(), *, language="en"):
     from discovery_terms import report_term
+    from mass_scope import scope_heading
 
     if language not in ("en", "zh", "legacy-zh"):
         raise ValueError(f"Unsupported report language: {language}")
@@ -261,6 +273,9 @@ def tracking_report(data, withheld=(), *, language="en"):
               "Each row identifies its response basis.", ""] if en else
              ["# 副产物特征追踪", "", f"特征组 {len(groups)}，观测 {len(observations)}。",
               "", "## 条件比较", "", "变化方向沿左侧进样到右侧进样。响应基准见各行。", ""])
+    heading = scope_heading(data.get("search_scopes", []), language)
+    if heading:
+        lines[0] += " · " + heading
     if withheld:
         lines += [("Identification feedback requires regrouping. Comparisons on hold for " + ", ".join(withheld) + ".")
                   if en else "鉴定反馈要求重新归组，以下特征暂停条件比较：" + "、".join(withheld) + "。", ""]
@@ -381,6 +396,8 @@ def main():
     parser.add_argument("--language", choices=("en", "zh"),
                         help="Report language. New reports default to English; omit to replay older deliveries.")
     parser.add_argument("--manifest", type=Path, help="Check Results sources against the batch manifest injection IDs")
+    parser.add_argument("--scientific", type=Path,
+                        help="Replay the candidate workbook and conclusions against the first-analysis scientific JSON")
     parser.add_argument("--compare-conditions", action="store_true",
                         help="Require the Conditions sheet and single-condition detection section in a compact report")
     parser.add_argument("--tracking", type=Path, help="Tracking JSON used for a structure review")
@@ -396,12 +413,12 @@ def main():
             from pypdf.errors import PdfReadError
             try:
                 report = inspect(args.directory, args.profile, args.manifest,
-                                 compare_conditions=args.compare_conditions, language=args.language)
+                                 compare_conditions=args.compare_conditions, language=args.language, scientific=args.scientific)
             except (BadZipFile, InvalidFileException, PdfReadError) as exc:
                 parser.exit(2, f"{exc}\n")
         else:
-            if args.profile or args.manifest or args.compare_conditions:
-                parser.error("--profile, --manifest and --compare-conditions apply to known-target deliveries.")
+            if args.profile or args.manifest or args.compare_conditions or args.scientific:
+                parser.error("--profile, --manifest, --scientific and --compare-conditions apply to known-target deliveries.")
             data = read_json(args.directory)
             if args.task == "structure_hypothesis":
                 if not args.tracking:

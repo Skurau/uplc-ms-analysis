@@ -18,6 +18,72 @@ class ExtractionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_noise_only_for_registered_ions_and_method_matched_blank(self):
+        from acquisition_channels import registered_ions
+        signal = [0] * 30 + [3, 8, 3] + [0] * 30 + [3000, 8000, 3000] + [0] * 30
+        header = "channel_id,detector,mz,polarity,rt_min,intensity\n"
+        traces = [("target", 201, "+"), ("neighbor", 202, "+"), ("negative", 201, "-"),
+                  ("exact", 201.12, "+"), ("near", 201.11, "+")]
+        samples = [{"injection_id": "rx", "reaction_id": "R1", "method_id": "M1", "role": "reaction"},
+                   {"injection_id": "bl", "method_id": "M1", "role": "blank"},
+                   {"injection_id": "other", "method_id": "M2", "role": "blank"}]
+        for n, row in enumerate(samples):
+            row["path"] = row["injection_id"] + ".csv"
+            table = "".join(f"{name},MS,{mass},{sign},{i*.01},{y+n}\n"
+                            for name, mass, sign in traces for i, y in enumerate(signal))
+            (self.root / row["path"]).write_text(header + table)
+        plan = {"samples": samples, "format": "trace_csv", "targets": [
+            {"reaction_id": "R1", "method_id": "M1", "polarity": "+", "target_id": "P",
+             "role": "product", "theoretical_mz": 201.12}],
+            "detection": {"MS": {"min_prominence": 10}}}
+        self.assertEqual(registered_ions(plan, samples[1], "+"), [201])
+        self.assertEqual(registered_ions(plan, samples[2], "+"), [])
+        self.assertEqual(registered_ions(plan, dict(samples[1], method_id="unverified:bl"), "+"), [])
+        result = extract(plan, self.root)
+        self.assertFalse(result["failures"])
+        weak = {(o["injection_id"], o["channel_id"]) for o in result["observations"] if o["peak_intensity"] < 20}
+        self.assertEqual(weak, {(i, c) for i in ("rx", "bl") for c in ("target", "exact")})
+        for row in result["coverage"]:
+            if (row["injection_id"], row["channel_id"]) in weak:
+                self.assertEqual(row["threshold_basis"], "registered_ion_noise_only")
+                self.assertEqual(row["prominence_threshold"], 0)
+                self.assertEqual(row["threshold_terms"], {"noise": 0})
+                self.assertEqual(row["registered_targets"][0]["target_id"], "P")
+            else:
+                self.assertEqual(row["threshold_terms"], {"noise": 0, "absolute": 10, "relative": 80})
+                self.assertEqual(row["prominence_threshold"], 80)
+
+    def test_missing_target_trace_keeps_basis_and_explicit_null_threshold(self):
+        doc = {"functions": [{"function": 1, "type": "Scan", "scans": 4}], "curves": []}
+        (self.root / "export.json").write_text(json.dumps(doc))
+        plan = {"format": "dac", "samples": [{"injection_id": "x", "method_id": "M", "reaction_id": "R",
+                                              "path": "export.json"}],
+                "functions": [{"function": 1, "detector": "MS", "polarity": "-", "masses": [199]}],
+                "reactions": {"R": {"product": {"mz_negative": 199.12}}}}
+        result = extract(plan, self.root)
+        self.assertEqual(len(result["failures"]), 1)
+        coverage, = result["coverage"]
+        self.assertIsNone(coverage["prominence_threshold"])
+        self.assertIsNone(coverage["threshold_terms"])
+        self.assertEqual(coverage["threshold_basis"], "registered_ion_noise_only")
+        self.assertEqual(coverage["registered_targets"][0]["mz"], 199.12)
+
+    def test_csv_mrm_requires_matching_transition_for_registered_threshold(self):
+        signals = [0]*10 + [2, 6, 2] + [0]*10 + [1000, 2000, 1000] + [0]*10
+        columns = "channel_id,detector,acquisition_type,precursor_mz,product_mz,polarity,rt_min,intensity\n"
+        traces = [(name, frag, sign) for name, frag, sign in (("a", 91, "+"), ("b", 93, "+"), ("c", 91, "-"))]
+        (self.root / "mrm.csv").write_text(columns + "".join(
+            f"{name},MS,MRM,201,{fragment},{sign},{i*.01},{y}\n" for name, fragment, sign in traces
+            for i, y in enumerate(signals)))
+        plan = {"format": "trace_csv", "samples": [{"injection_id": "i", "method_id": "M", "reaction_id": "R",
+                                                   "path": "mrm.csv"}], "targets": [
+            {"role": "product", "polarity": "+", "nominal_mz": 201},
+            {"role": "product", "polarity": "+", "precursor_mz": 201, "product_mz": 91}]}
+        result = extract(plan, self.root)
+        self.assertFalse(result["failures"])
+        self.assertEqual([o["channel_id"] for o in result["observations"] if o["peak_intensity"] < 10], ["a"])
+        self.assertEqual({c["product_mz"] for c in result["coverage"]}, {91, 93})
+
     def test_independent_detectors_ambiguous_links_and_partial_batch(self):
         specs = [("uv", "UV", "pda", 280, [20, 75]), ("m1", "MS", "ion", 150, [25, 50]),
                  ("m2", "MS", "ion", 152, [25])]

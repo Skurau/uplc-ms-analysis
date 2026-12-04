@@ -12,6 +12,8 @@ from pathlib import Path
 import numpy as np
 import scipy
 from scipy.signal import find_peaks
+from extraction_targets import analytical_targets, matching_targets
+from targeted_channels import same_mass
 
 
 def file_hash(path):
@@ -50,7 +52,23 @@ def traces_csv(path):
                     "intensity_unit": (row.get("intensity_unit") or "").strip() or None}
             try:
                 if detector == "MS":
-                    meta.update(mz=number(row["mz"]), polarity=row.get("polarity") or "unknown")
+                    meta["polarity"] = (row.get("polarity") or "unknown").strip()
+                    acquisition = (row.get("acquisition_type") or "").strip().upper()
+                    transition = any((row.get(k) or "").strip() for k in ("precursor_mz", "product_mz"))
+                    if acquisition == "MRM" or transition:
+                        if acquisition not in ("", "MRM"):
+                            raise ValueError("transition coordinates conflict with acquisition_type")
+                        meta["acquisition_type"] = "MRM"
+                        q1, q3 = (number(row[k]) for k in ("precursor_mz", "product_mz"))
+                        if min(q1, q3) <= 0 or (row.get("mz") and not same_mass(number(row["mz"]), q1)):
+                            raise ValueError("invalid or conflicting MRM coordinates")
+                        meta.update(precursor_mz=q1, product_mz=q3, mz=q1)
+                    else:
+                        meta["mz"] = number(row["mz"])
+                        if acquisition == "SIR":
+                            if meta["mz"] <= 0:
+                                raise ValueError("invalid SIR mass")
+                            meta["acquisition_type"] = acquisition
                 elif detector == "UV":
                     meta["wavelength_nm"] = number(row["wavelength_nm"])
                 else:
@@ -72,7 +90,8 @@ def traces_csv(path):
 
 def profile_scans(path, manifest, selected):
     counts = Counter()
-    declared = {int(entry["function"]): int(entry["scans"]) for entry in manifest["functions"]}
+    declared = {int(entry["function"]): int(entry["scans"]) for entry in manifest["functions"]
+                if not entry.get("chromatogram_channels")}
     with path.open("rb") as stream:
         while header := stream.read(16):
             if len(header) != 16:
@@ -94,7 +113,9 @@ def profile_scans(path, manifest, selected):
 
 
 def channel_meta(fn, detector, value, polarity, source, unit):
-    numeric_label = str(float(value)).removesuffix(".0")
+    # Use the same scalar type during extraction and after a scientific JSON replay.
+    value = float(value)
+    numeric_label = str(value).removesuffix(".0")
     label = f"F{fn}:{detector}:{numeric_label}"
     if unit is not None and not isinstance(unit, str):
         raise ValueError(f"invalid intensity_unit in F{fn}")
@@ -115,6 +136,8 @@ def dac_traces(path, profile, specs):
     if not requested or len(requested) != len(specs):
         raise ValueError("declare each selected DAC function once")
     settings = {}
+    from targeted_channels import targeted_traces
+    functions = {int(f["function"]): f for f in document["functions"]}
     scan_metadata = profile.with_suffix(profile.suffix + ".csv") if profile else None
     profile_flags = defaultdict(dict)
     if scan_metadata and scan_metadata.is_file():
@@ -122,6 +145,11 @@ def dac_traces(path, profile, specs):
             for row in csv.DictReader(stream):
                 profile_flags[int(row["function"])][int(row["scan"])] = int(row["continuum"])
     for fn, spec in requested.items():
+        if kinds.get(fn) in {"sir", "mrm"} and functions[fn].get("chromatogram_channels"):
+            yield from targeted_traces(functions[fn], document["curves"], spec)
+            continue
+        if kinds.get(fn) == "sir" and profile is not None:
+            raise ValueError(f"Missing acquired SIR chromatograms at F{fn}")
         detector = spec["detector"]
         if (detector == "UV" and kinds.get(fn) != "diode array" or
                 detector == "MS" and kinds.get(fn) not in {"scan", "sir"} or
@@ -139,11 +167,18 @@ def dac_traces(path, profile, specs):
         if (not values or len(values) != len(set(values)) or
                 detector == "MS" and profile is not None and any(not 0 < v <= 100000 or v != int(v) for v in values)):
             raise ValueError(f"invalid channel list in F{fn}")
-        if detector == "MS" and not spec.get("polarity") in {"+", "-", "unknown"}:
-            raise ValueError(f"specify the acquired polarity for F{fn}")
+        polarity = spec.get("polarity")
+        if detector == "MS":
+            if polarity not in {"+", "-", "unknown"}:
+                raise ValueError(f"specify the acquired polarity for F{fn}")
+            measured = functions[fn].get("polarity")
+            if measured in {"+", "-"}:
+                if polarity in {"+", "-"} and polarity != measured:
+                    raise ValueError(f"Polarity mismatch at F{fn}: declared {polarity}, acquired {measured}")
+                polarity = measured
         if profile and detector == "MS" and not profile_flags.get(fn) and spec.get("representation") != "profile":
             raise ValueError(f"verify profile acquisition for F{fn} from DAC metadata or declare representation=profile")
-        settings[fn] = (detector, np.array(values), spec.get("polarity"))
+        settings[fn] = (detector, np.array(values), polarity)
 
     if profile is None:
         for fn, (kind, channels, polarity) in settings.items():
@@ -173,7 +208,7 @@ def dac_traces(path, profile, specs):
 
     rows = defaultdict(list)
     uv_axes = {}
-    for fn, scan, rt, axis, signal in profile_scans(profile, document, requested):
+    for fn, scan, rt, axis, signal in profile_scans(profile, document, settings):
         kind, values, _ = settings[fn]
         if len(axis) == 0 or np.any(np.diff(axis) < 0):
             raise ValueError(f"empty or unordered axis at F{fn}/{scan}")
@@ -239,7 +274,7 @@ def dac_traces(path, profile, specs):
                     yield segment, scans[start:end], times[start:end], trace[start:end], None
 
 
-def pick(meta, scans, times, signal, pda, params):
+def pick(meta, scans, times, signal, pda, params, registered=()):
     y, t, scans = (np.asarray(values, dtype=float) for values in (signal, times, scans))
     if (any(v.ndim != 1 for v in (y, t, scans)) or len(y) != len(t) or len(scans) != len(t) or len(t) < 3
             or not np.isfinite(t).all() or not np.isfinite(y).all() or not np.isfinite(scans).all()
@@ -250,11 +285,14 @@ def pick(meta, scans, times, signal, pda, params):
         raise ValueError("invalid polarity")
     diff = np.diff(y)
     noise = float(1.4826 * np.median(np.abs(diff - np.median(diff))) / np.sqrt(2))
-    threshold = max(params["min_prominence"], params["noise_multiplier"] * noise,
-                    params["relative_prominence"] * np.ptp(y))
+    terms = {"noise": float(params["noise_multiplier"] * noise)}
+    if not registered:
+        terms.update(absolute=params["min_prominence"], relative=float(params["relative_prominence"] * np.ptp(y)))
+    threshold = max(terms.values())
     peaks, props = find_peaks(y, prominence=threshold, width=params["min_width_scans"])
     coverage = {**meta, "rt_min": float(t[0]), "rt_max": float(t[-1]), "status": "acquired",
-                "scan_count": len(t), "noise": noise, "prominence_threshold": float(threshold)}
+                "scan_count": len(t), "noise": noise, "prominence_threshold": float(threshold),
+                "threshold_terms": terms}
     observations = []
     for j, p in enumerate(peaks):
         # Limit by the nearest adjacent detected apex, then take the local valley.
@@ -387,13 +425,18 @@ def extract_injection(entry, plan, root, numeric_hashes):
     else:
         raise ValueError(f"unknown numeric export format: {input_format}")
     result["inputs"].append(source)
+    targets = analytical_targets(plan, entry)
     seen = set()
     for meta, scans, times, values, pda in traces:
         if meta["channel_id"] in seen and "trace_segment" not in meta:
             raise ValueError("duplicated channel in injection")
         seen.add(meta["channel_id"])
+        registered = matching_targets(meta, targets)
+        basis = {"threshold_basis": "registered_ion_noise_only" if registered else "max_absolute_noise_relative",
+                 "registered_targets": registered}
+        uncomputed = {**basis, "prominence_threshold": None, "threshold_terms": None, "noise": None}
         if "error" in meta:
-            result["channel_failures"].append({**context, "status": "channel_processing_failed", **meta})
+            result["channel_failures"].append({**context, "status": "channel_processing_failed", **meta, **uncomputed})
             continue
         params = {"min_prominence": 0., "noise_multiplier": 6., "relative_prominence": .01,
                   "min_width_scans": 1., "max_half_width_min": .10}
@@ -404,17 +447,16 @@ def extract_injection(entry, plan, root, numeric_hashes):
         if min(params.values()) < 0 or not params["max_half_width_min"]:
             raise ValueError("invalid detection parameters")
         try:
-            cov, peaks = pick({**context, **meta}, scans, times, values, pda, params)
+            cov, peaks = pick({**context, **meta}, scans, times, values, pda, params, registered)
         except (TypeError, ValueError) as error:
-            result["channel_failures"].append({**context, **meta, "status": "channel_processing_failed", "error": str(error)})
+            result["channel_failures"].append({**context, **meta, **uncomputed, "status": "channel_processing_failed",
+                                               "error": str(error)})
             continue
-        result["coverage"].append({**cov, "parameters": params})
+        result["coverage"].append({**cov, **basis, "parameters": params})
         for ob in peaks:
             index = ob["apex_" + meta["index_kind"]]
             ob["observation_id"] = f"{sample}|{meta['channel_id']}|{index}"
             result["observations"].append(ob)
-    if result["channel_failures"] and not result["coverage"]:
-        raise ValueError("; ".join(f"{f['channel_id']}: {f['error']}" for f in result["channel_failures"]))
     result["coverage"].extend(result["channel_failures"])
     if not seen:
         raise ValueError(f"no acquired traces for {sample}")
@@ -443,7 +485,16 @@ def extract(plan, root):
                 numeric_hashes[numeric] = file_hash(numeric)
         except OSError:
             continue
-        owners[("sha256", numeric_hashes[numeric])].add(entry["injection_id"])
+        identity = ("sha256", numeric_hashes[numeric])
+        if is_dac and numeric != header:
+            try:
+                doc = json.loads(header.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue  # The ordinary source reader reports the failed injection.
+            if isinstance(doc, dict) and any(fn.get("chromatogram_channels") for fn in doc.get("functions", [])):
+                encoded = json.dumps(doc.get("curves", []), sort_keys=True, separators=(",", ":")).encode()
+                identity += (hashlib.sha256(encoded).hexdigest(),)
+        owners[identity].add(entry["injection_id"])
     conflicts = defaultdict(set)
     for group in owners.values():
         if len(group) > 1:
@@ -466,6 +517,11 @@ def extract(plan, root):
             continue
         for key in ("inputs", "coverage", "observations", "channel_failures"):
             result[key].extend(item[key])
+        if item["channel_failures"] and all(c["status"] != "acquired" for c in item["coverage"]):
+            error = "; ".join(f"{f['channel_id']}: {f['error']}" for f in item["channel_failures"])
+            result["failures"].append({"injection_id": injection_id, "method_id": entry.get("method_id"),
+                                       "path": str(entry.get("path") or entry.get("data_file") or ""),
+                                       "status": "read_or_processing_failed", "error": error})
     result["calibrations"], result["associations"] = link(result["observations"], plan.get("calibrations", []))
     return result
 
